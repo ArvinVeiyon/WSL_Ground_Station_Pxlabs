@@ -13,3 +13,5 @@ etc/gs.key
 root/.ssh/authorized_keys
 home/pxlabs/.ssh/wfb_cluster_ed25519
 home/pxlabs/.ssh/wfb_cluster_ed25519.pub
+etc/mavlink-router/main.conf
+etc/systemd/system/mavlink.router.service

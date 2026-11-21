@@ -17,6 +17,7 @@ KO_SRC="$PRE/88XXau_wfb-$KREL_BUILT.ko"
 KO_DST="/lib/modules/$(uname -r)/extra/88XXau_wfb.ko"
 DEB="$PRE/wfb-ng_25.4.27.73344-0~noble_amd64.deb"
 DEB_VER="25.4.27.73344-0~noble"
+ROUTER="$PRE/mavlink-routerd-v4"
 GS_USER="pxlabs"
 
 MODE="${1:-install}"
@@ -55,6 +56,8 @@ check() {
     cmp -s "$KO_SRC" "$KO_DST" && ok "88XXau_wfb.ko matches prebuilt" || bad "88XXau_wfb.ko differs or missing"
   else bad "kernel $(uname -r) != prebuilt $KREL_BUILT — rebuild driver (§6.2-6.3)"; fi
   [ "$(dpkg-query -W -f='${Version}' wfb-ng 2>/dev/null)" = "$DEB_VER" ] && ok "wfb-ng $DEB_VER" || bad "wfb-ng version"
+  cmp -s "$ROUTER" /usr/bin/mavlink-routerd && ok "mavlink-routerd v4 matches prebuilt" || bad "mavlink-routerd differs or missing"
+  systemctl is-active mavlink.router.service >/dev/null && ok "mavlink.router active" || bad "mavlink.router inactive"
   [ "$(stat -c %a /root)" = "700" ] && ok "/root mode 700" || bad "/root mode $(stat -c %a /root)"
   systemctl is-enabled ssh.socket >/dev/null 2>&1 && bad "ssh.socket enabled" || ok "ssh.socket disabled"
   systemctl is-active ssh.service >/dev/null && ok "ssh.service active" || bad "ssh.service inactive"
@@ -80,6 +83,8 @@ install_all() {
     echo "  SKIP  kernel $(uname -r) != $KREL_BUILT — build the driver per §6.2-6.3"
   fi
 
+  install -m 755 "$ROUTER" /usr/bin/mavlink-routerd
+
   echo "== files"
   while read -r rel; do
     [ -n "$rel" ] || continue
@@ -95,6 +100,7 @@ install_all() {
   systemctl enable ssh.service && systemctl restart ssh.service
   systemctl daemon-reload
   systemctl enable --now pxlabs-companion-ssh-fwd.service
+  systemctl enable --now mavlink.router.service
   modprobe 88XXau_wfb 2>/dev/null || true
   echo
   check || true

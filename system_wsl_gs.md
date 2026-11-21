@@ -5,7 +5,7 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.2 |
+| Revision | 1.3 |
 | Date | 2026-11-21 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
@@ -69,7 +69,7 @@ CAUTION: Both ground stations hold `gs.key` and can transmit the uplink (MAVLink
 
 | Function | Relay (`vind-rly`) | WSL2 GS |
 |---|---|---|
-| MAVLink path | `wfb-ng → 127.0.0.1:14560 → mavlink-router → 10.5.6.50:14550 + tracker 127.0.0.1:14551` | `wfb-ng → 127.0.0.1:14550` direct. No mavlink-router. |
+| MAVLink path | `wfb-ng → 127.0.0.1:14560 → mavlink-router → 10.5.6.50:14550 + tracker 127.0.0.1:14551` | `wfb-ng → 127.0.0.1:14560 → mavlink-router v4 → G-Control 127.0.0.1:14550 + tracker 127.0.0.1:14551` (§7.7). Loopback only, TCP server disabled. |
 | Video peer | `connect://10.5.6.50:5600` | `connect://127.0.0.1:5600` |
 | Tunnel address | `10.5.5.77/24` | `10.5.5.78/24` |
 | Companion SSH | autossh `0.0.0.0:2222 → 10.5.5.87:22` (key of `vind-admin`) | socat `127.0.0.1:2222 → 10.5.5.87:22` (no key required) |
@@ -102,7 +102,9 @@ This table is authoritative for the WSL2 GS.
 
 | Endpoint | Address | Protocol | Bound by | Consumer |
 |---|---|---|---|---|
-| MAVLink out | `127.0.0.1:14550` | UDP | wfb-server (`gs_mavlink` peer) | G-Control |
+| MAVLink from WFB | `127.0.0.1:14560` | UDP | mavlink-routerd (server) | wfb-server `gs_mavlink` peer |
+| MAVLink out | `127.0.0.1:14550` | UDP | mavlink-routerd (client) | G-Control (two-way) |
+| MAVLink to tracker | `127.0.0.1:14551` | UDP | mavlink-routerd (client) | antenna tracker bridge (receive) |
 | Video out | `127.0.0.1:5600` | UDP | wfb-server (`gs_video` peer) | G-Control |
 | WFB JSON API | `0.0.0.0:8103` | TCP | wfb-server | G-Control link chips, `wfb-cli` |
 | WFB stats | `0.0.0.0:8003` | TCP | wfb-server | `wfb-cli gs` |
@@ -275,7 +277,7 @@ sudo install -m 644 $SF/etc/wifibroadcast-cluster-localtest.cfg /etc/wifibroadca
 | `[common]` | ch `161`, region `BO`, `wifi_txpower = None`, `radio_mtu 1445`, `set_nm_unmanaged = False` | no NetworkManager in WSL |
 | `[base]` | BW `20`, `stbc 1`, `ldpc 1`, `mcs_index 1` | from relay |
 | streams FEC | video 8/12, mavlink 1/3, tunnel 2/4 delay 500 | from relay |
-| `[gs_video]` / `[gs_mavlink]` | `connect://127.0.0.1:5600` / `:14550` | |
+| `[gs_video]` / `[gs_mavlink]` | `connect://127.0.0.1:5600` / `:14560` | MAVLink goes through mavlink-router (§7.7) |
 | `[gs_tunnel]` | `gs-wfb 10.5.5.78/24`, `default_route = False` | |
 | `[cluster]` | relay block (system_relay.md §6) with `ssh_key = /home/pxlabs/.ssh/wfb_cluster_ed25519`, `server_address = 10.5.7.100` | |
 
@@ -357,6 +359,19 @@ sudo systemctl daemon-reload
 ```
 
 `pxlabs-cluster-eth` locates the Realtek interface by MAC `e4:a8:df:c7:63:ae` and adds `10.5.7.100/24` if absent. It runs as `ExecStartPre=-` and never fails the unit.
+
+### 7.7 MAVLink router
+
+Provides the antenna tracker feed (UDP 14551) next to G-Control, as on the relay. Built from `https://github.com/mavlink-router/mavlink-router` tag `v4` (`meson setup build . --buildtype=release && ninja -C build`); the binary is in `prebuilt/mavlink-routerd-v4`.
+
+```bash
+sudo install -m 755 $REPO/prebuilt/mavlink-routerd-v4 /usr/bin/mavlink-routerd
+sudo install -D -m 644 $SF/etc/mavlink-router/main.conf /etc/mavlink-router/main.conf
+sudo install -m 644 $SF/etc/systemd/system/mavlink.router.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now mavlink.router.service
+```
+
+The unit name matches the relay. `[gs_mavlink] peer` in `/etc/wifibroadcast.cfg` must be `connect://127.0.0.1:14560`; restart the active WFB unit after changing it. Expected journal lines: `Opened UDP Server [8]WFB-input: 127.0.0.1:14560`, `Opened UDP Client …GControl: 127.0.0.1:14550`, `…tracker: 127.0.0.1:14551`.
 
 ---
 
@@ -458,6 +473,8 @@ Results recorded 2026-11-21 (UTC).
 | 16 | G-Control status | `pxlabs_cli relay wfb status` | correct active unit reported | Pass |
 | 17 | G-Control switch | `pxlabs_cli relay wfb switch --mode standalone` then `cluster` | `OK: … enabled and running`; cluster `init done` ×2 | Pass (05:36) |
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
+| 20 | Tracker MAVLink feed | `pymavlink` listener on `udpin:127.0.0.1:14551`, 8 s | rover messages | Pass (2784 msgs, sys 1; indoors `GPS_RAW_INT` fix 0 → no `GLOBAL_POSITION_INT`) |
+| 21 | G-Control via router | G-Control link after reroute | telemetry live | Pass (operator) |
 | 19 | Video | `journalctl` + `:8103` video rx; G-Control video | `New session detected [video rx]` FEC 8/12; picture in G-Control | Pass (05:40:48; approx. 190 pkt/s out, 15 lost of 217 658; picture confirmed by operator) |
 
 ---
@@ -479,6 +496,7 @@ Results recorded 2026-11-21 (UTC).
 | 11.11 | G-Control mode switch has no effect | relay password not in Credential Manager | §9.2 |
 | 11.12 | `New-NetIPAddress` / `New-NetFirewallHyperVRule`: `Access is denied` | non-elevated PowerShell | run as administrator |
 | 11.13 | `Unsupported mavlink flags: 0x..` in journal | malformed frame skipped by the stats parser | informational |
+| 11.15 | Cluster unit `failed`: `Connection to 10.5.7.102 closed, aborting` | wfb-ng `--cluster ssh` aborts the whole server (local adapter included) when any node's SSH session ends, e.g. CPE610 unplugged or rebooted | restore the node link; the unit restarts after 5 s (`Restart=on-failure`). CAUTION: on the tracker mount the CPE610 Ethernet and power must not drop during rotation |
 | 11.14 | `curl.exe telnet://127.0.0.1:2200` prints nothing under `timeout` | output lost when the process is killed | test with `ssh.exe -o BatchMode=yes -p 2200 pxlabs@127.0.0.1` (expect `Permission denied (publickey,password)`) |
 
 ---
@@ -508,3 +526,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.0 | 2026-11-21 | Initial release: standalone and 2-node cluster verified on RF; G-Control v3.3.1 integration verified. |
 | 1.1 | 2026-11-21 | Keys tracked (§7.2); `prebuilt/` driver and package with SHA-256 (§6); installer `scripts/install_wsl_gs.sh` with `--check` (§7, §12.2); Windows `setup_host.ps1` (§5); fast-path summary. |
 | 1.2 | 2026-11-21 | Checklist item 19 (video) passed. |
+| 1.3 | 2026-11-21 | mavlink-router v4 MAVLink fan-out (§7.7): G-Control 14550 + tracker 14551; checklist items 20–21. |

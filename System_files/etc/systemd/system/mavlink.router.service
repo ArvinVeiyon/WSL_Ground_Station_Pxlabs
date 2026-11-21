@@ -1,0 +1,13 @@
+# [PXLABS] Same unit name as the relay (mavlink.router.service). Mode-agnostic: serves both
+# wifibroadcast@gs and wifibroadcast-cluster@gs.
+[Unit]
+Description=MAVLink Router (WFB-ng 14560 -> G-Control 14550 + tracker 14551)
+After=network.target wifibroadcast@gs.service wifibroadcast-cluster@gs.service
+
+[Service]
+ExecStart=/usr/bin/mavlink-routerd -c /etc/mavlink-router/main.conf
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
