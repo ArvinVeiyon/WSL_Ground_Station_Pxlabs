@@ -1,0 +1,480 @@
+# PXLABS WSL2 Ground Station — System Reference and Installation Manual
+
+| Document control | |
+|---|---|
+| Document type | System reference, installation and operating manual |
+| Document ID | PXLABS-WSLGS-001 |
+| Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
+| Revision | 1.0 |
+| Date | 2026-11-21 |
+| Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
+| Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
+| Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control) |
+
+The sections are ordered for execution: a new installation is performed by completing §5 to §7 in order and accepting it against §10.
+
+---
+
+## 1. Scope
+
+1.1 This manual describes a WFB-NG ground station (GS) that runs inside WSL2 on the ground-station laptop. It replicates the functions of the relay station (Raspberry Pi 5, `vind-rly`) so that the drone link can be operated without the relay:
+
+- standalone mode, one local RF adapter (`wifibroadcast@gs`);
+- cluster mode, the local adapter plus the CPE610 OpenWrt node (`wifibroadcast-cluster@gs`);
+- SSH forward to the drone companion computer (relay equivalent: `ssh-tunnel-to-companion.service`);
+- control from G-Control through the same tools the relay provides (`wfb-rlyctl`, `wfb-cfg-apply`).
+
+1.2 The WSL2 GS and the relay are alternatives. They use the same GS key and the same RF adapter model; only one is operated at a time.
+
+CAUTION: Both ground stations hold `gs.key` and can transmit the uplink (MAVLink, tunnel). Do not run the relay and the WSL2 GS on the air at the same time.
+
+---
+
+## 2. System Overview
+
+```
+                 ┌───────────────────── Windows 11 host (Nilan-PC) ──────────────────────┐
+  Drone          │  G-Control.exe ── UDP 14550 (MAVLink) / UDP 5600 (video)               │
+  wfb-ng air ))) │       │  TCP 8103 (WFB JSON stats)  TCP 2200 (GS SSH)  TCP 2222 (drone) │
+  ch161 HT20     │       ▼  ── mirrored localhost 127.0.0.1 ──                            │
+     ((( ))) ────┼─► AWUS036ACH ─usbipd 2-2─► ┌──────── WSL2 Ubuntu 24.04 ───────────┐     │
+                 │                            │ wlx00c0cab6db3b (88XXau_wfb, monitor)│     │
+                 │                            │ wfb-server (gs profile)              │     │
+                 │                            │ gs-wfb 10.5.5.78/24 ── drone .87     │     │
+     ((( ))) ────┼─► CPE610 10.5.7.102 ═eth═► │ eth0 10.5.7.100/24 (cluster)         │     │
+   (cluster RX)  │   Realtek Ethernet         └──────────────────────────────────────┘     │
+                 └────────────────────────────────────────────────────────────────────────┘
+```
+
+2.1 Mode summary
+
+| Item | Standalone | Cluster |
+|---|---|---|
+| systemd unit | `wifibroadcast@gs.service` (package unit) | `wifibroadcast-cluster@gs.service` (§7.4) |
+| RF nodes | `wlx00c0cab6db3b` | `127.0.0.1` → `wlx00c0cab6db3b`; `10.5.7.102` → `phy0-mon0` |
+| Config | `/etc/wifibroadcast.cfg` | same file, `[cluster]` section |
+| Switch command | `sudo wfb-rlyctl use-standalone` | `sudo wfb-rlyctl use-cluster` |
+| Outputs | MAVLink `127.0.0.1:14550`, video `127.0.0.1:5600`, stats TCP `8103`/`8003` | identical |
+
+2.2 Differences from the relay station
+
+| Function | Relay (`vind-rly`) | WSL2 GS |
+|---|---|---|
+| MAVLink path | `wfb-ng → 127.0.0.1:14560 → mavlink-router → 10.5.6.50:14550 + tracker 127.0.0.1:14551` | `wfb-ng → 127.0.0.1:14550` direct. No mavlink-router. |
+| Video peer | `connect://10.5.6.50:5600` | `connect://127.0.0.1:5600` |
+| Tunnel address | `10.5.5.77/24` | `10.5.5.78/24` |
+| Companion SSH | autossh `0.0.0.0:2222 → 10.5.5.87:22` (key of `vind-admin`) | socat `127.0.0.1:2222 → 10.5.5.87:22` (no key required) |
+| `wifi_txpower` | `3000` (RTL8812EU unit) | `None` (driver default) |
+| Cluster server address | relay `eth0` `10.5.7.100` | laptop Realtek Ethernet `10.5.7.100` |
+| G-Control login | `vind-admin@10.5.6.101:22` | `pxlabs@127.0.0.1:2200` |
+
+---
+
+## 3. Hardware and Software Baseline
+
+| Item | Value |
+|---|---|
+| Laptop | Lenovo 82K2 (IdeaPad Gaming 3), 12 threads, 14.2 GB usable RAM |
+| Windows | Windows 11; WSL2 distro `Ubuntu-24.04` (Ubuntu 24.04.3 LTS) |
+| WSL kernel | `6.6.87.2-microsoft-standard-WSL2` |
+| RF adapter | Alfa AWUS036ACH, RTL8812AU, `USB\VID_0BDA&PID_8812`, MAC `00:c0:ca:b6:db:3b`, usbipd BUSID `2-2` |
+| RF driver | svpcom `rtl8812au` `v5.2.20` @ `3577999` → module `88XXau_wfb` |
+| WFB-NG | svpcom `wfb-ng` @ `5779dbd` (branch `pxlabs-gs-25.4.27`), package `wfb-ng 25.4.27.73344-0~noble` (relay and drone: `25.4.27.73439`, same commit date) |
+| usbipd-win | 5.3.0 |
+| Cluster node | TP-Link CPE610 v2, OpenWrt, `10.5.7.102`, MAC `3c:6a:d2:66:3b:aa`, monitor `phy0-mon0` |
+| Ethernet | Realtek PCIe GbE, MAC `e4:a8:df:c7:63:ae` (WSL interface name `eth0` at time of writing) |
+| Second USB Wi-Fi | MT7612U, BUSID `3-1` — not used, not bound |
+
+---
+
+## 4. Addressing and Port Reference
+
+This table is authoritative for the WSL2 GS.
+
+| Endpoint | Address | Protocol | Bound by | Consumer |
+|---|---|---|---|---|
+| MAVLink out | `127.0.0.1:14550` | UDP | wfb-server (`gs_mavlink` peer) | G-Control |
+| Video out | `127.0.0.1:5600` | UDP | wfb-server (`gs_video` peer) | G-Control |
+| WFB JSON API | `0.0.0.0:8103` | TCP | wfb-server | G-Control link chips, `wfb-cli` |
+| WFB stats | `0.0.0.0:8003` | TCP | wfb-server | `wfb-cli gs` |
+| GS tunnel | `gs-wfb 10.5.5.78/24` | IP | wfb-server | drone `10.5.5.87` |
+| Drone SSH forward | `127.0.0.1:2222` | TCP | `pxlabs-companion-ssh-fwd` | G-Control Companion SSH |
+| sshd (cluster) | `127.0.0.1:22` | TCP | sshd | wfb-server `--cluster ssh` (root, key) |
+| sshd (G-Control) | `127.0.0.1:2200` | TCP | sshd | G-Control Relay SSH (`pxlabs`, password) |
+| Cluster server | `10.5.7.100` UDP `10000`–`10099` | UDP | wfb-server | CPE610 → server |
+| Cluster node | `10.5.7.102` UDP `11000`+ | UDP | node `wfb_tx` | server → CPE610 |
+
+NOTE: Windows reaches WSL listeners bound to `127.0.0.1` through mirrored networking (verified for 2200, 2222 and 8103). Windows obtained no SSH banner from WSL `127.0.0.1:22`; port 2200 exists for that reason.
+
+---
+
+## 5. Windows Host Configuration
+
+Perform in order. Steps marked **(Admin)** require PowerShell started with *Run as administrator*; the window title must begin with `Administrator:`. A non-elevated shell fails with `Access is denied` (Windows System Error 5).
+
+### 5.1 WSL configuration
+
+5.1.1 Install `Windows_files/.wslconfig` to `C:\Users\Vinoth Pandiyan\.wslconfig`. Required keys:
+
+| Key | Value | Reason |
+|---|---|---|
+| `networkingMode` | `mirrored` | WSL shares the Windows network stack; required for localhost access and the cluster Ethernet |
+| `hostAddressLoopback` | `true` | loopback between Windows and WSL |
+| `memory` / `processors` / `swap` | `5GB` / `8` / `4GB` | prevents the VM starving Windows (§11.1) |
+
+5.1.2 Apply with `wsl --shutdown` from Windows. Verify inside WSL: `free -h` reports approx. 4.8 GiB total and `nproc` reports `8`.
+
+NOTE: Closing the terminal or `wsl --terminate` does not restart the VM and does not apply `.wslconfig`. A successful `wsl --shutdown` terminates every WSL process, including any Claude Code session.
+
+### 5.2 RF adapter pass-through (usbipd-win)
+
+5.2.1 Install usbipd-win 5.3.0.
+
+5.2.2 **(Admin)** Bind once: `usbipd bind --force --busid 2-2`. The stub driver required a physical replug after the forced bind.
+
+5.2.3 Attach after every WSL start or replug (no administrator rights required; may be run from WSL):
+
+```bash
+"/mnt/c/Program Files/usbipd-win/usbipd.exe" attach --wsl --busid 2-2
+```
+
+NOTE: The first attach after a replug can fail at USB SetAddress. Repeat the command once.
+
+### 5.3 Cluster Ethernet (cluster mode only)
+
+5.3.1 **(Admin)** Assign the cluster server address to the Realtek adapter:
+
+```powershell
+New-NetIPAddress -InterfaceAlias "Ethernet" -IPAddress 10.5.7.100 -PrefixLength 24
+```
+
+5.3.2 **(Admin)** Permit inbound cluster UDP into WSL (Hyper-V firewall; WSL VM creator ID):
+
+```powershell
+New-NetFirewallHyperVRule -Name PXLABS-WFB-Cluster -DisplayName "PXLABS WFB cluster" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP -LocalPorts 10000-10099 -Action Allow
+```
+
+5.3.3 Verify: `ping 10.5.7.102` from Windows replies.
+
+NOTE: The Realtek adapter also carries `192.168.137.1` (Windows Internet Connection Sharing). Mirrored networking carried only that address into WSL, not `10.5.7.100`. The cluster unit corrects this at every start (§7.6).
+
+### 5.4 G-Control configuration directory (installed build v3.3.1)
+
+5.4.1 **(Admin)** G-Control v3.3.1 writes its settings to `C:\Program Files\G-Control\config\ssh_config.json`, which is read-only for standard users. Grant Users modify rights:
+
+```powershell
+icacls "C:\Program Files\G-Control\config" /grant "*S-1-5-32-545:(OI)(CI)M"
+```
+
+Without this step every Connection Control *Save* fails with `PermissionError: [Errno 13]`.
+
+### 5.5 Live link view launcher
+
+5.5.1 Install `Windows_files/wfb-cli.bat` to `C:\Users\Public\wfb-cli.bat`. It opens a console running `wfb-cli gs` in distro `Ubuntu-24.04`.
+
+---
+
+## 6. WSL Build Procedure
+
+Variables used in this section:
+
+```bash
+W=$HOME/wfb
+KREL=6.6.87.2-microsoft-standard-WSL2
+SAFEPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+```
+
+CAUTION: The Windows directories appended to the WSL `PATH` contain `(x86)` and break `make` recipes. Run every build with `env PATH=$SAFEPATH`.
+
+CAUTION: Limit parallel jobs to `-j4`. A `-j12` kernel build grew the VM to approx. 6.7 GB and drove Windows to 92 % memory use (§11.1).
+
+### 6.1 Build dependencies
+
+```bash
+sudo apt-get install -y build-essential flex bison libssl-dev libelf-dev bc dwarves cpio git usbutils iw wireless-tools \
+  python3-dev python3-all python3-all-dev libpcap-dev libsodium-dev libevent-dev python3-pip python3-pyroute2 \
+  python3-msgpack python3-twisted python3-serial python3-jinja2 virtualenv debhelper dh-python fakeroot socat \
+  libgstrtspserver-1.0-dev rsync
+```
+
+### 6.2 Kernel tree (for `Module.symvers`)
+
+The WSL kernel is built with `CONFIG_MODVERSIONS=y`; an out-of-tree module needs a full build to obtain `Module.symvers`.
+
+```bash
+cd $W && git clone --depth 1 -b linux-msft-wsl-6.6.87.2 https://github.com/microsoft/WSL2-Linux-Kernel.git wsl-kernel
+cd $W/wsl-kernel && zcat /proc/config.gz > .config && make olddefconfig
+env PATH=$SAFEPATH make -j4 LOCALVERSION= > $W/kbuild.log 2>&1
+make -s kernelrelease LOCALVERSION=        # must print $KREL exactly (no trailing '+')
+```
+
+### 6.3 RF driver
+
+```bash
+cd $W && git clone https://github.com/svpcom/rtl8812au.git && cd rtl8812au   # v5.2.20 @ 3577999
+env PATH=$SAFEPATH make -j4 KSRC=$W/wsl-kernel KVER=$KREL > $W/drvbuild.log 2>&1
+sudo install -D -m 644 88XXau_wfb.ko /lib/modules/$KREL/extra/88XXau_wfb.ko && sudo depmod -a
+sudo install -m 644 System_files/etc/modules-load.d/wfb-8812au.conf /etc/modules-load.d/   # from this repo
+sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
+```
+
+### 6.4 WFB-NG package
+
+```bash
+cd $W && git clone https://github.com/svpcom/wfb-ng.git && cd wfb-ng
+git checkout -b pxlabs-gs-25.4.27 5779dbd
+rm -rf env && env PATH=$SAFEPATH make deb > $W/wfbbuild.log 2>&1
+sudo apt-get install -y ./deb_dist/wfb-ng_25.4.27.73344-0~noble_amd64.deb
+```
+
+CAUTION: A WSL kernel update invalidates the driver. Repeat §6.2 and §6.3 for the new kernel release.
+
+---
+
+## 7. WSL Installation
+
+Variables used in this section:
+
+```bash
+REPO=$HOME/wfb/WSL_Ground_Station_Pxlabs
+SF=$REPO/System_files
+RELAY=$HOME/wfb/relay          # clone of git@github.com:ArvinVeiyon/Relay_Station_Pxlabs.git
+```
+
+NOTE: Run the root steps of this section as one script (`sudo bash <script>`). Piping a password into `sudo -S` while a heredoc feeds `sudo tee` writes the password into the target file once sudo credentials are cached.
+
+### 7.1 WFB-NG configuration
+
+```bash
+sudo install -m 644 $SF/etc/wifibroadcast.cfg /etc/wifibroadcast.cfg
+sudo install -m 644 $SF/etc/wifibroadcast-cluster-localtest.cfg /etc/wifibroadcast-cluster-localtest.cfg
+```
+
+`/etc/default/wifibroadcast` is the package default (`WFB_NICS="$(wfb-nics)"`, auto-detect).
+
+| Section | WSL value | Note |
+|---|---|---|
+| `[common]` | ch `161`, region `BO`, `wifi_txpower = None`, `radio_mtu 1445`, `set_nm_unmanaged = False` | no NetworkManager in WSL |
+| `[base]` | BW `20`, `stbc 1`, `ldpc 1`, `mcs_index 1` | from relay |
+| streams FEC | video 8/12, mavlink 1/3, tunnel 2/4 delay 500 | from relay |
+| `[gs_video]` / `[gs_mavlink]` | `connect://127.0.0.1:5600` / `:14550` | |
+| `[gs_tunnel]` | `gs-wfb 10.5.5.78/24`, `default_route = False` | |
+| `[cluster]` | relay block (system_relay.md §6) with `ssh_key = /home/pxlabs/.ssh/wfb_cluster_ed25519`, `server_address = 10.5.7.100` | |
+
+NOTE: G-Control switches modes by editing `/etc/wifibroadcast.cfg` in place (newer builds apply a cluster RF baseline). After such a change the live file is the reference; re-run §12.1 to capture it.
+
+### 7.2 Keys
+
+Keys are not stored in this repository (`.gitignore`). Source: `Relay_Station_Pxlabs`.
+
+```bash
+sudo install -m 600 $RELAY/System_files/etc/gs.key /etc/gs.key
+install -m 600 $RELAY/System_files/home/vind-admin/.ssh/wfb_cluster_ed25519 $HOME/.ssh/wfb_cluster_ed25519
+ssh-keygen -y -f $HOME/.ssh/wfb_cluster_ed25519 > $HOME/.ssh/wfb_cluster_ed25519.pub
+```
+
+Evidence of a correct `gs.key`: the journal reports `New session detected [mavlink rx]` and `[tunnel rx]` once the drone transmits.
+
+### 7.3 sshd for cluster mode and G-Control
+
+7.3.1 WFB-NG 25.4.27 `--cluster ssh` opens an SSH session to every node, including `127.0.0.1`, as `ssh_user` (root). `SSHClientProtocol` assigns `self.port = 22` and ignores `ssh_port`; sshd must therefore listen on port 22.
+
+```bash
+sudo apt-get install -y openssh-server
+sudo install -m 644 $SF/etc/ssh/sshd_config.d/10-pxlabs-wfb-cluster.conf /etc/ssh/sshd_config.d/
+sudo systemctl disable --now ssh.socket            # socket activation ignores ListenAddress
+sudo systemctl enable --now ssh.service
+sudo chmod 700 /root                                # sshd refuses keys if /root is group/world writable
+sudo install -d -m 700 /root/.ssh
+echo "from=\"127.0.0.1\" $(cut -d' ' -f1,2 $HOME/.ssh/wfb_cluster_ed25519.pub) pxlabs-wfb-cluster-local" | sudo tee -a /root/.ssh/authorized_keys >/dev/null
+sudo chmod 600 /root/.ssh/authorized_keys
+```
+
+7.3.2 Resulting policy (`10-pxlabs-wfb-cluster.conf`):
+
+| Listener | Users | Authentication |
+|---|---|---|
+| `127.0.0.1:22`, `127.0.0.1:2200` | root | public key only, restricted `from="127.0.0.1"` |
+| same | `pxlabs` | password permitted from `127.0.0.1` only (`Match User pxlabs Address 127.0.0.1`) |
+| same | all others | public key only |
+
+CAUTION: Never bind sshd to `0.0.0.0` on this host. Mirrored networking would expose it on every Windows network adapter.
+
+NOTE: The `pxlabs` password section is applied by `scripts/gcontrol-ssh.sh`, run by the operator (`wsl -u root sh scripts/gcontrol-ssh.sh` from PowerShell). It backs up the drop-in and restores it if `sshd -t` fails.
+
+### 7.4 Relay control tools and cluster unit
+
+```bash
+sudo install -m 644 $SF/etc/systemd/system/wifibroadcast-cluster@.service /etc/systemd/system/
+sudo install -m 755 $SF/usr/local/sbin/wfb-rlyctl /usr/local/sbin/
+sudo install -m 755 $SF/usr/local/sbin/wfb-cfg-apply /usr/local/sbin/
+```
+
+These three files are unmodified copies from `Relay_Station_Pxlabs`, so that G-Control drives both ground stations identically.
+
+### 7.5 Companion SSH forward
+
+```bash
+sudo install -m 644 $SF/etc/systemd/system/pxlabs-companion-ssh-fwd.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now pxlabs-companion-ssh-fwd.service
+```
+
+The unit runs in both modes; both bring up `gs-wfb`. It forwards TCP only and requires no key on the drone.
+
+### 7.6 Cluster Ethernet address helper
+
+```bash
+sudo install -m 755 $SF/usr/local/sbin/pxlabs-cluster-eth /usr/local/sbin/
+sudo install -D -m 644 $SF/etc/systemd/system/wifibroadcast-cluster@gs.service.d/10-pxlabs-eth.conf \
+  /etc/systemd/system/wifibroadcast-cluster@gs.service.d/10-pxlabs-eth.conf
+sudo systemctl daemon-reload
+```
+
+`pxlabs-cluster-eth` locates the Realtek interface by MAC `e4:a8:df:c7:63:ae` and adds `10.5.7.100/24` if absent. It runs as `ExecStartPre=-` and never fails the unit.
+
+---
+
+## 8. Operation
+
+### 8.1 Start-up after a WSL start
+
+1. Attach the adapter (§5.2.3).
+2. Confirm `iw dev` lists `wlx00c0cab6db3b`. The module loads automatically.
+3. Start the required mode (§8.2). For cluster mode, connect the CPE610 to the Realtek port first.
+
+CAUTION: `wfb-rlyctl use-standalone` and `use-cluster` **enable** the unit at boot (relay behaviour). If WSL starts before the adapter is attached, the unit fails and restarts every 5 s until §5.2.3 is performed.
+
+### 8.2 Mode control
+
+| Action | Command |
+|---|---|
+| Status | `wfb-rlyctl status` |
+| Standalone, persistent | `sudo wfb-rlyctl use-standalone` |
+| Cluster, persistent | `sudo wfb-rlyctl use-cluster` |
+| Standalone, this boot only | `sudo systemctl stop wifibroadcast-cluster@gs && sudo systemctl start wifibroadcast@gs` |
+| Cluster, this boot only | `sudo systemctl stop wifibroadcast@gs && sudo systemctl start wifibroadcast-cluster@gs` |
+| Logs | `journalctl -u wifibroadcast@gs -u wifibroadcast-cluster@gs -f` |
+| Live view | `wfb-cli gs`, or `C:\Users\Public\wfb-cli.bat` |
+
+### 8.3 Local-only cluster test (no CPE610)
+
+Exercises the cluster code path using only the local adapter. The drop-in is in `/run` and disappears at the next WSL start.
+
+```bash
+sudo mkdir -p /run/systemd/system/wifibroadcast-cluster@gs.service.d
+printf '[Service]\nEnvironment=WIFIBROADCAST_CFG=/etc/wifibroadcast-cluster-localtest.cfg\n' | \
+  sudo tee /run/systemd/system/wifibroadcast-cluster@gs.service.d/localtest.conf >/dev/null
+sudo systemctl daemon-reload && sudo systemctl stop wifibroadcast@gs && sudo systemctl start wifibroadcast-cluster@gs
+# end of test:
+sudo rm -rf /run/systemd/system/wifibroadcast-cluster@gs.service.d && sudo systemctl daemon-reload
+```
+
+### 8.4 Identifying nodes in the stats feed
+
+In the `:8103` JSON `rx_ant_stats`, the antenna ID carries the node IPv4 address in bits 63–32: `0x7F000001xxxxxxxx` = `127.0.0.1` (local adapter), `0x0A050766xxxxxxxx` = `10.5.7.102` (CPE610).
+
+---
+
+## 9. G-Control Integration (installed build v3.3.1, 2026-07-27)
+
+### 9.1 Connection Control settings for the WSL2 GS
+
+| Section | Field | Value |
+|---|---|---|
+| Relay SSH | IP / Port / Username | `127.0.0.1` / `2200` / `pxlabs` |
+| Companion SSH | Primary IP / Port / Username | `127.0.0.1` / `2222` / `roz` |
+| Video | Source / Port | UDP h.264 or h.265 / `5600` |
+| MAVLink | — | UDP 14550 auto-connect, no change |
+
+For the relay station, the values are `10.5.6.101` / `22` / `vind-admin` and `10.5.6.101` / `2222` / `roz`.
+
+### 9.2 Credential storage
+
+Passwords are stored in Windows Credential Manager, keyring service `Drone-Control`, one entry per username. The relay password is stored only when *Save* runs with the password field filled in. If it is missing, every relay command fails with `relay password not found`. To store it directly:
+
+```powershell
+& "C:\Program Files\G-Control\tools\pxlabs_cli.exe" config set --relay-username pxlabs --relay-password <password>
+```
+
+### 9.3 Mode switching
+
+G-Control v3.3.1 calls `pxlabs_cli relay wfb switch --mode <standalone|cluster>`, which runs `sudo wfb-rlyctl use-<mode>` over SSH. The status indicator is derived from `systemctl is-active` of both units. Verified against the WSL2 GS in both directions (§10).
+
+NOTE: The newer source on `PXLABS-integration` (`203e63e`) replaces this with `wfb-config mode-switch` and per-mode RF profiles (`/etc/wfb-profile.<mode>`, cluster baseline STBC 0 / LDPC 0 / MCS 0). It is not in the installed build.
+
+### 9.4 Known limitation
+
+Changing between the relay and the WSL2 GS requires re-entering the Relay SSH and Companion SSH fields. A ground-station profile switch is planned on branch `feature/PXLABS-gs-profile-switch` of `PXLABS_qgroundcontrol`.
+
+---
+
+## 10. Acceptance Checklist
+
+Results recorded 2026-11-21 (UTC).
+
+| # | Check | Command / method | Expected | Result |
+|---|---|---|---|---|
+| 1 | Adapter attached | `usbipd.exe list` | `2-2 … Attached` | Pass |
+| 2 | Driver loaded | `lsmod \| grep 88XXau_wfb` | module listed | Pass |
+| 3 | Monitor interface | `iw dev` | `wlx00c0cab6db3b type monitor` | Pass |
+| 4 | Key pairing | `journalctl -u wifibroadcast@gs` | `New session detected [mavlink rx]`, `[tunnel rx]` | Pass (04:57:58) |
+| 5 | MAVLink output | bind `127.0.0.1:14550` for 3 s | packets received | Pass (1121 / 3 s) |
+| 6 | Stats from Windows | `curl.exe telnet://127.0.0.1:8103` | JSON `settings` record | Pass |
+| 7 | Drone over tunnel | `ping 10.5.5.87` | replies | Pass |
+| 8 | Companion forward | TCP `127.0.0.1:2222` | `SSH-2.0-OpenSSH_9.6p1 Ubuntu` | Pass, both modes |
+| 9 | sshd scope | `ss -lnt` | `127.0.0.1:22`, `127.0.0.1:2200` only | Pass |
+| 10 | Root key login | `ssh -i ~/.ssh/wfb_cluster_ed25519 root@127.0.0.1` | login | Pass |
+| 11 | Local-only cluster | §8.3 | `ssh 127.0.0.1: WFB-ng init done`, sessions detected | Pass (05:16) |
+| 12 | CPE610 reachable | `ping 10.5.7.102`, root SSH with cluster key | replies, `phy0-mon0 monitor ch161` | Pass |
+| 13 | 2-node cluster | start cluster unit | `init done` for `127.0.0.1` and `10.5.7.102`; both node IDs in `rx_ant_stats` | Pass (05:22) |
+| 14 | `:8103` mode flag | JSON `settings` | `"is_cluster": true` in cluster | Pass |
+| 15 | G-Control login | sshd journal | `Accepted password for pxlabs from 127.0.0.1` | Pass (05:34) |
+| 16 | G-Control status | `pxlabs_cli relay wfb status` | correct active unit reported | Pass |
+| 17 | G-Control switch | `pxlabs_cli relay wfb switch --mode standalone` then `cluster` | `OK: … enabled and running`; cluster `init done` ×2 | Pass (05:36) |
+| 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
+| 19 | Video | G-Control video | picture | **Open** — no video stream from drone |
+
+---
+
+## 11. Known Issues and Troubleshooting
+
+| # | Symptom | Cause | Resolution |
+|---|---|---|---|
+| 11.1 | Windows at 92 % memory, PowerShell frozen during build | kernel `make -j12` grew the VM to approx. 6.7 GB | `.wslconfig` limits (§5.1); `-j4`; `drop_caches` after builds |
+| 11.2 | `make deb` fails in the shell | Windows `PATH` entries containing `(x86)` | `env PATH=$SAFEPATH` (§6) |
+| 11.3 | Module version mismatch / kernel release ends in `+` | build without `LOCALVERSION=` | rebuild with `LOCALVERSION=` (§6.2) |
+| 11.4 | `powershell.exe` launched from WSL hangs | interop behaviour | use `cmd.exe /c` from `/mnt/c` |
+| 11.5 | `Cluster is empty!` | `[cluster]` block missing or commented | restore from `System_files/etc/wifibroadcast.cfg` |
+| 11.6 | Cluster: `Authentication refused: bad ownership or modes for directory /root` | `/root` mode 777 | `chmod 700 /root` |
+| 11.7 | sshd on `0.0.0.0:22` despite `ListenAddress` | `ssh.socket` socket activation | disable `ssh.socket`, use `ssh.service` |
+| 11.8 | Cluster node `10.5.7.102` unreachable from WSL, reachable from Windows | mirrored networking omitted `10.5.7.100` | `pxlabs-cluster-eth` (§7.6) |
+| 11.9 | No CPE610 packets at server | Hyper-V firewall blocks inbound UDP | rule §5.3.2 |
+| 11.10 | G-Control *Save*: `PermissionError: [Errno 13]` | config under Program Files read-only | §5.4 |
+| 11.11 | G-Control mode switch has no effect | relay password not in Credential Manager | §9.2 |
+| 11.12 | `New-NetIPAddress` / `New-NetFirewallHyperVRule`: `Access is denied` | non-elevated PowerShell | run as administrator |
+| 11.13 | `Unsupported mavlink flags: 0x..` in journal | malformed frame skipped by the stats parser | informational |
+| 11.14 | `curl.exe telnet://127.0.0.1:2200` prints nothing under `timeout` | output lost when the process is killed | test with `ssh.exe -o BatchMode=yes -p 2200 pxlabs@127.0.0.1` (expect `Permission denied (publickey,password)`) |
+
+---
+
+## 12. Maintenance
+
+12.1 Capture live files into the repository after any change on the host:
+
+```bash
+sudo $REPO/scripts/system_files_sync.sh && git -C $REPO diff
+```
+
+The script copies the paths in `System_files_list.txt`, excludes keys and never commits. Review the diff and commit by hand.
+
+12.2 After a WSL kernel update: rebuild per §6.2–§6.3, then run checklist items 1–3.
+
+12.3 After a G-Control update: re-check §5.4 and §9.2, then run checklist items 15–17.
+
+---
+
+## 13. Revision History
+
+| Rev | Date | Change |
+|---|---|---|
+| 1.0 | 2026-11-21 | Initial release: standalone and 2-node cluster verified on RF; G-Control v3.3.1 integration verified. |

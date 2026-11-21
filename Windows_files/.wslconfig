@@ -1,0 +1,22 @@
+# [PXLABS] Added 2026-09-26 to fix intermittent outbound connection drops.
+# Symptom: ~40% of TCP SYNs from WSL2 to api.anthropic.com (160.79.104.10:443)
+# were blackholed by the WSL NAT, while the Windows host connected 8/8 in 2-6ms.
+# Surfaced in Claude Code as "Waiting for API response / check your network".
+# mirrored mode bypasses the WSL NAT and shares the Windows network stack.
+[wsl2]
+networkingMode=mirrored
+dnsTunneling=true
+autoProxy=false
+
+# [PXLABS] Added 2026-11-21: a kernel build at -j12 grew the VM to ~6.7 GB and
+# pushed Windows to 92% RAM (PowerShell froze). Laptop has 14.2 GB usable.
+# Cap the VM so Windows + G-Control always keep headroom.
+memory=5GB
+processors=8
+swap=4GB
+
+[experimental]
+hostAddressLoopback=true
+# [PXLABS] Added 2026-11-21: return idle page cache to Windows, shrink the VHD.
+autoMemoryReclaim=dropCache
+sparseVhd=true

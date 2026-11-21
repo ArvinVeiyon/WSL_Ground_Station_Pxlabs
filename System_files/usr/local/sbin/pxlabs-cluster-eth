@@ -1,0 +1,7 @@
+#!/bin/sh
+# [PXLABS] Ensure the cluster server address 10.5.7.100/24 is on the WSL mirror of the
+# Realtek Ethernet (MAC e4:a8:df:c7:63:ae). Mirrored networking does not carry this 2nd
+# IPv4 into WSL. Idempotent; never fails the unit.
+IF=$(ip -o link | awk -F': ' 'tolower($0) ~ /e4:a8:df:c7:63:ae/ {print $2; exit}')
+[ -n "$IF" ] || { echo "pxlabs-cluster-eth: Realtek iface not found"; exit 0; }
+ip -4 addr show dev "$IF" | grep -q '10\.5\.7\.100/' || ip addr add 10.5.7.100/24 dev "$IF" || true

@@ -1,0 +1,11 @@
+etc/wifibroadcast.cfg
+etc/wifibroadcast-cluster-localtest.cfg
+etc/default/wifibroadcast
+etc/modules-load.d/wfb-8812au.conf
+etc/systemd/system/wifibroadcast-cluster@.service
+etc/systemd/system/wifibroadcast-cluster@gs.service.d/10-pxlabs-eth.conf
+etc/systemd/system/pxlabs-companion-ssh-fwd.service
+etc/ssh/sshd_config.d/10-pxlabs-wfb-cluster.conf
+usr/local/sbin/wfb-rlyctl
+usr/local/sbin/wfb-cfg-apply
+usr/local/sbin/pxlabs-cluster-eth
