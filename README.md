@@ -16,10 +16,13 @@ over this file.
 | `System_files/` | Mirror of installed files under `/` in WSL |
 | `System_files_list.txt` | Paths captured into `System_files/` |
 | `Windows_files/` | Windows-side files (`.wslconfig`, `wfb-cli.bat`) |
+| `prebuilt/` | Driver `88XXau_wfb` for kernel 6.6.87.2-microsoft-standard-WSL2 and the wfb-ng 25.4.27 package, with `SHA256SUMS` |
+| `scripts/install_wsl_gs.sh` | Installs §6 (prebuilt) + §7; `--check` compares a live host with the repository |
+| `Windows_files/setup_host.ps1` | Windows administrator steps of §5 |
 | `scripts/system_files_sync.sh` | Copies live files into `System_files/`; does not commit |
 | `scripts/gcontrol-ssh.sh` | Enables the G-Control SSH listener `127.0.0.1:2200` (operator-run) |
 
 ## Secrets
 
-`gs.key`, `drone.key` and the cluster SSH private key are not stored here. They are installed from
-`Relay_Station_Pxlabs` as described in `system_wsl_gs.md` §7.2.
+This repository contains `gs.key` and the cluster SSH private key (same policy as
+`Relay_Station_Pxlabs`). **The GitHub repository must remain private.**

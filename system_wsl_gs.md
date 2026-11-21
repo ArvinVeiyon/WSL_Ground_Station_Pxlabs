@@ -5,13 +5,22 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.0 |
+| Revision | 1.1 |
 | Date | 2026-11-21 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
 | Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control) |
 
 The sections are ordered for execution: a new installation is performed by completing §5 to §7 in order and accepting it against §10.
+
+Fast path for a host on the same WSL kernel (`6.6.87.2-microsoft-standard-WSL2`):
+
+1. Windows: `Windows_files/setup_host.ps1` (Administrator), plus `.wslconfig` and usbipd-win (§5.1, §5.2.1).
+2. WSL: clone this repository to `$HOME/wfb/WSL_Ground_Station_Pxlabs`, run `sudo scripts/install_wsl_gs.sh`.
+3. Operator: `wsl -u root sh scripts/gcontrol-ssh.sh` only if the sshd drop-in is changed (the tracked drop-in already contains it).
+4. Accept: `sudo scripts/install_wsl_gs.sh --check` reports `RESULT: live system matches repository`, then §10.
+
+CAUTION: This repository contains the WFB-NG GS key and the cluster SSH private key. The GitHub repository `ArvinVeiyon/WSL_Ground_Station_Pxlabs` must remain **private**.
 
 ---
 
@@ -188,6 +197,13 @@ CAUTION: The Windows directories appended to the WSL `PATH` contain `(x86)` and 
 
 CAUTION: Limit parallel jobs to `-j4`. A `-j12` kernel build grew the VM to approx. 6.7 GB and drove Windows to 92 % memory use (§11.1).
 
+NOTE: `prebuilt/` holds the driver and package produced by this procedure (`SHA256SUMS`). `scripts/install_wsl_gs.sh` installs them when the running kernel is `6.6.87.2-microsoft-standard-WSL2`; §6.2–§6.4 are needed only for another kernel or a different WFB-NG revision.
+
+| File | SHA-256 |
+|---|---|
+| `88XXau_wfb-6.6.87.2-microsoft-standard-WSL2.ko` | `2f1d9194f1a2ee54403c9d3d75201a1cbecc9134ad0e499296bb3b3046e6711c` |
+| `wfb-ng_25.4.27.73344-0~noble_amd64.deb` | `97c5d8c1de19db5bbf2eca4d05ad70ae69525fef30d5b7c28e36caf988f7fb16` |
+
 ### 6.1 Build dependencies
 
 ```bash
@@ -241,6 +257,8 @@ SF=$REPO/System_files
 RELAY=$HOME/wfb/relay          # clone of git@github.com:ArvinVeiyon/Relay_Station_Pxlabs.git
 ```
 
+`sudo scripts/install_wsl_gs.sh` performs §7.1–§7.6 from `System_files/` (and the prebuilt part of §6). The individual steps below are the reference for that script and for manual recovery.
+
 NOTE: Run the root steps of this section as one script (`sudo bash <script>`). Piping a password into `sudo -S` while a heredoc feeds `sudo tee` writes the password into the target file once sudo credentials are cached.
 
 ### 7.1 WFB-NG configuration
@@ -265,12 +283,21 @@ NOTE: G-Control switches modes by editing `/etc/wifibroadcast.cfg` in place (new
 
 ### 7.2 Keys
 
-Keys are not stored in this repository (`.gitignore`). Source: `Relay_Station_Pxlabs`.
+Keys are tracked in this repository, byte-identical to `Relay_Station_Pxlabs` (verified with `cmp`, 2026-11-21):
+
+| Repository file | Installed as | Mode | Relay origin |
+|---|---|---|---|
+| `System_files/etc/gs.key` | `/etc/gs.key` | 600 root | `System_files/etc/gs.key` |
+| `System_files/home/pxlabs/.ssh/wfb_cluster_ed25519` | `/home/pxlabs/.ssh/wfb_cluster_ed25519` | 600 pxlabs | `System_files/home/vind-admin/.ssh/wfb_cluster_ed25519` |
+| `System_files/home/pxlabs/.ssh/wfb_cluster_ed25519.pub` | same path `.pub` | 644 pxlabs | derived (`ssh-keygen -y`) |
+| `System_files/root/.ssh/authorized_keys` | `/root/.ssh/authorized_keys` | 600 root | cluster public key, `from="127.0.0.1"` |
+
+`drone.key` is not required on a ground station and is not tracked.
 
 ```bash
-sudo install -m 600 $RELAY/System_files/etc/gs.key /etc/gs.key
-install -m 600 $RELAY/System_files/home/vind-admin/.ssh/wfb_cluster_ed25519 $HOME/.ssh/wfb_cluster_ed25519
-ssh-keygen -y -f $HOME/.ssh/wfb_cluster_ed25519 > $HOME/.ssh/wfb_cluster_ed25519.pub
+sudo install -m 600 $SF/etc/gs.key /etc/gs.key
+install -m 600 $SF/home/pxlabs/.ssh/wfb_cluster_ed25519 $HOME/.ssh/wfb_cluster_ed25519
+install -m 644 $SF/home/pxlabs/.ssh/wfb_cluster_ed25519.pub $HOME/.ssh/wfb_cluster_ed25519.pub
 ```
 
 Evidence of a correct `gs.key`: the journal reports `New session detected [mavlink rx]` and `[tunnel rx]` once the drone transmits.
@@ -286,8 +313,7 @@ sudo systemctl disable --now ssh.socket            # socket activation ignores L
 sudo systemctl enable --now ssh.service
 sudo chmod 700 /root                                # sshd refuses keys if /root is group/world writable
 sudo install -d -m 700 /root/.ssh
-echo "from=\"127.0.0.1\" $(cut -d' ' -f1,2 $HOME/.ssh/wfb_cluster_ed25519.pub) pxlabs-wfb-cluster-local" | sudo tee -a /root/.ssh/authorized_keys >/dev/null
-sudo chmod 600 /root/.ssh/authorized_keys
+sudo install -m 600 $SF/root/.ssh/authorized_keys /root/.ssh/authorized_keys
 ```
 
 7.3.2 Resulting policy (`10-pxlabs-wfb-cluster.conf`):
@@ -465,11 +491,13 @@ Results recorded 2026-11-21 (UTC).
 sudo $REPO/scripts/system_files_sync.sh && git -C $REPO diff
 ```
 
-The script copies the paths in `System_files_list.txt`, excludes keys and never commits. Review the diff and commit by hand.
+The script copies the paths in `System_files_list.txt` (keys included, permissions preserved) and never commits. Review the diff and commit by hand.
 
-12.2 After a WSL kernel update: rebuild per §6.2–§6.3, then run checklist items 1–3.
+12.2 Verify a host against the repository at any time (read-only): `sudo $REPO/scripts/install_wsl_gs.sh --check`. Recorded 2026-11-21: all 15 files, driver, package and services match.
 
-12.3 After a G-Control update: re-check §5.4 and §9.2, then run checklist items 15–17.
+12.3 After a WSL kernel update: rebuild per §6.2–§6.3, then run checklist items 1–3.
+
+12.4 After a G-Control update: re-check §5.4 and §9.2, then run checklist items 15–17.
 
 ---
 
@@ -478,3 +506,4 @@ The script copies the paths in `System_files_list.txt`, excludes keys and never 
 | Rev | Date | Change |
 |---|---|---|
 | 1.0 | 2026-11-21 | Initial release: standalone and 2-node cluster verified on RF; G-Control v3.3.1 integration verified. |
+| 1.1 | 2026-11-21 | Keys tracked (§7.2); `prebuilt/` driver and package with SHA-256 (§6); installer `scripts/install_wsl_gs.sh` with `--check` (§7, §12.2); Windows `setup_host.ps1` (§5); fast-path summary. |

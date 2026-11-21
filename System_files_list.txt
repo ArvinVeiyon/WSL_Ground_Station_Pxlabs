@@ -9,3 +9,7 @@ etc/ssh/sshd_config.d/10-pxlabs-wfb-cluster.conf
 usr/local/sbin/wfb-rlyctl
 usr/local/sbin/wfb-cfg-apply
 usr/local/sbin/pxlabs-cluster-eth
+etc/gs.key
+root/.ssh/authorized_keys
+home/pxlabs/.ssh/wfb_cluster_ed25519
+home/pxlabs/.ssh/wfb_cluster_ed25519.pub

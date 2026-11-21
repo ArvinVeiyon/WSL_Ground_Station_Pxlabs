@@ -10,9 +10,9 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 dest="$repo_root/System_files"
 list="$repo_root/System_files_list.txt"
 mkdir -p "$dest"
-rsync -rlptD --relative --ignore-missing-args \
-  --exclude='*.key' --exclude='*_ed25519' --exclude='authorized_keys' \
-  --files-from="$list" / "$dest"
-chown -R "$(stat -c %u:%g "$repo_root")" "$dest"
+# Keys are included (private repository; see .gitignore). Permissions are kept (-p),
+# so restored keys stay 600.
+rsync -rlptD --relative --ignore-missing-args --files-from="$list" / "$dest"
+chown -R "$(stat -c %u:%g "$repo_root")" "$dest"   # repo owner; install restores root ownership
 echo "Synced $(wc -l < "$list") paths into $dest"
 git -C "$repo_root" status --short -- System_files
