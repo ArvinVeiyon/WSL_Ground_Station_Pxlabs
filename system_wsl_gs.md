@@ -5,7 +5,7 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.1 |
+| Revision | 1.2 |
 | Date | 2026-11-21 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
@@ -458,7 +458,7 @@ Results recorded 2026-11-21 (UTC).
 | 16 | G-Control status | `pxlabs_cli relay wfb status` | correct active unit reported | Pass |
 | 17 | G-Control switch | `pxlabs_cli relay wfb switch --mode standalone` then `cluster` | `OK: … enabled and running`; cluster `init done` ×2 | Pass (05:36) |
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
-| 19 | Video | G-Control video | picture | **Open** — no video stream from drone |
+| 19 | Video | `journalctl` + `:8103` video rx; G-Control video | `New session detected [video rx]` FEC 8/12; picture in G-Control | Pass (05:40:48; approx. 190 pkt/s out, 15 lost of 217 658; picture confirmed by operator) |
 
 ---
 
@@ -507,3 +507,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 |---|---|---|
 | 1.0 | 2026-11-21 | Initial release: standalone and 2-node cluster verified on RF; G-Control v3.3.1 integration verified. |
 | 1.1 | 2026-11-21 | Keys tracked (§7.2); `prebuilt/` driver and package with SHA-256 (§6); installer `scripts/install_wsl_gs.sh` with `--check` (§7, §12.2); Windows `setup_host.ps1` (§5); fast-path summary. |
+| 1.2 | 2026-11-21 | Checklist item 19 (video) passed. |
