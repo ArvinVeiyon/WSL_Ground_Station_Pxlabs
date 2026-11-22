@@ -5,7 +5,7 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.5 |
+| Revision | 1.6 |
 | Date | 2026-11-22 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
@@ -388,7 +388,7 @@ The bridge aims the tracker from the MAVLink feed of §7.7 and drives the tracke
 
 | Item | Location on this host | Source |
 |---|---|---|
-| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test2`, installed by `install_wsl_gs.sh` |
+| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test3`, installed by `install_wsl_gs.sh` |
 | Tracker repository clone | `/home/pxlabs/PXLABS_Antenna-Tracker` | `git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git` |
 | Service | `/etc/systemd/system/antenna-tracker.service` | `System_files/` |
 | Wi-Fi link drop-in | `/etc/systemd/system/antenna-tracker.service.d/wifi.conf` (`--port socket://192.168.1.149:2323`) | `System_files/` |
@@ -400,7 +400,7 @@ Installation (performed by `sudo scripts/install_wsl_gs.sh`):
 
 ```bash
 git clone git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git /home/pxlabs/PXLABS_Antenna-Tracker
-sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test2 into /home/pxlabs/antenna_tracker
+sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test3 into /home/pxlabs/antenna_tracker
 ```
 
 Python dependencies (`pyserial`, `pymavlink`) are installed for user `pxlabs`; user `pxlabs` is in group `dialout` for the USB fallback.
@@ -516,7 +516,7 @@ Results recorded 2026-11-21 (UTC).
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
 | 20 | Tracker MAVLink feed | `pymavlink` listener on `udpin:127.0.0.1:14551`, 8 s | rover messages | Pass (2784 msgs, sys 1; indoors `GPS_RAW_INT` fix 0 → no `GLOBAL_POSITION_INT`) |
 | 21 | G-Control via router | G-Control link after reroute | telemetry live | Pass (operator) |
-| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test2`, `antenna-tracker active` | Pass (2026-11-22, `RESULT: live system matches repository`, 23 files; run against `v1.3.0-test1`, bridge files identical in `v1.3.0-test2`) |
+| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test3`, `antenna-tracker active` | Pass (2026-11-22, `RESULT: live system matches repository`, 23 files; run against `v1.3.0-test1`, bridge files identical in `v1.3.0-test2`) |
 | 23 | Tracker over Wi-Fi | `tracker status` | `reachable True`; journal `Pico 2 connected on socket://192.168.1.149:2323` | Pass (2026-11-22) |
 | 24 | Tracker sensors | `tracker sensor V`, `tracker sensor I` | `VER v6 …`, `I2C: 0x14 0x68` | Pass (2026-11-22) |
 | 25 | North from magnetometer | `tracker north mag` (EL 0) | `OK north offset …`, spread < 3° | Pass (129.8°, spread 0.2°) |
@@ -578,3 +578,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.3 | 2026-11-21 | mavlink-router v4 MAVLink fan-out (§7.7): G-Control 14550 + tracker 14551; checklist items 20–21. |
 | 1.4 | 2026-11-22 | Antenna tracker bridge deployment (§7.8): service, Wi-Fi drop-in, CLI, magnetometer calibration file tracked; installer deploys `PXLABS_Antenna-Tracker` tag `v1.3.0-test1`; ports §4; checklist items 22–26. |
 | 1.5 | 2026-11-22 | WFB driver persistence across WSL restarts: `pxlabs-wfb-driver.service` + persistent copy in `/usr/local/lib/pxlabs/` (§6.3, §11.16); `ssh.service` enablement checked (§11.17); checklist item 2a. | Installer pins tracker tag `v1.3.0-test2` (bridge code identical to `v1.3.0-test1`); installer creates `/run/sshd` (§11.18); checklist 22 passed.
+| 1.6 | 2026-11-22 | Installer pins tracker tag `v1.3.0-test3` (replacement Pico, firmware v6.1 with the ESP32-S3 link on GP16/GP17; bridge code unchanged). |
