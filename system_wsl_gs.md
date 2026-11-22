@@ -516,7 +516,7 @@ Results recorded 2026-11-21 (UTC).
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
 | 20 | Tracker MAVLink feed | `pymavlink` listener on `udpin:127.0.0.1:14551`, 8 s | rover messages | Pass (2784 msgs, sys 1; indoors `GPS_RAW_INT` fix 0 → no `GLOBAL_POSITION_INT`) |
 | 21 | G-Control via router | G-Control link after reroute | telemetry live | Pass (operator) |
-| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test2`, `antenna-tracker active` | Pass (2026-11-22, `RESULT: live system matches repository`, 23 files) |
+| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test2`, `antenna-tracker active` | Pass (2026-11-22, `RESULT: live system matches repository`, 23 files; run against `v1.3.0-test1`, bridge files identical in `v1.3.0-test2`) |
 | 23 | Tracker over Wi-Fi | `tracker status` | `reachable True`; journal `Pico 2 connected on socket://192.168.1.149:2323` | Pass (2026-11-22) |
 | 24 | Tracker sensors | `tracker sensor V`, `tracker sensor I` | `VER v6 …`, `I2C: 0x14 0x68` | Pass (2026-11-22) |
 | 25 | North from magnetometer | `tracker north mag` (EL 0) | `OK north offset …`, spread < 3° | Pass (129.8°, spread 0.2°) |
@@ -560,7 +560,7 @@ sudo $REPO/scripts/system_files_sync.sh && git -C $REPO diff
 
 The script copies the paths in `System_files_list.txt` (keys included, permissions preserved) and never commits. Review the diff and commit by hand.
 
-12.2 Verify a host against the repository at any time (read-only): `sudo $REPO/scripts/install_wsl_gs.sh --check`. Recorded 2026-11-21: all 15 files, driver, package and services match. Recorded 2026-11-22 (rev 1.5): all 23 files, persistent driver, driver service, ssh.service and tracker bridge `v1.3.0-test2` match.
+12.2 Verify a host against the repository at any time (read-only): `sudo $REPO/scripts/install_wsl_gs.sh --check`. Recorded 2026-11-21: all 15 files, driver, package and services match. Recorded 2026-11-22 (rev 1.5): all 23 files, persistent driver, driver service, ssh.service and tracker bridge `v1.3.0-test1` match (bridge code identical in `v1.3.0-test2`).
 
 12.3 After a WSL kernel update: rebuild per §6.2–§6.3, then run checklist items 1–3.
 
