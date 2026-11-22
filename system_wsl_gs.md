@@ -545,6 +545,7 @@ Results recorded 2026-11-21 (UTC).
 | 11.15 | Cluster unit `failed`: `Connection to 10.5.7.102 closed, aborting` | wfb-ng `--cluster ssh` aborts the whole server (local adapter included) when any node's SSH session ends, e.g. CPE610 unplugged or rebooted | restore the node link; the unit restarts after 5 s (`Restart=on-failure`). CAUTION: on the tracker mount the CPE610 Ethernet and power must not drop during rotation |
 | 11.16 | After a WSL restart: `install_wsl_gs.sh --check` reports `88XXau_wfb.ko differs or missing`; no monitor interface | WSL resets the `/lib/modules/$KREL` overlay at every start, removing the installed module (found 2026-11-22 after the 01:25 UTC restart) | from rev 1.5 `pxlabs-wfb-driver.service` restores and loads it (§6.3). Before rev 1.5: re-run `sudo scripts/install_wsl_gs.sh` |
 | 11.17 | `ssh.service inactive` after a WSL restart | `ssh.service` was started but never enabled; the check tested only `active` | installer enables it; from rev 1.5 the check also reports `ssh.service enabled` |
+| 11.18 | Installer stops at `== services`: `Missing privilege separation directory: /run/sshd` | `/run/sshd` exists only after `ssh.service` has started once in the current boot; `sshd -t` requires it | from rev 1.5 the installer creates `/run/sshd` before `sshd -t`; re-run the installer |
 | 11.14 | `curl.exe telnet://127.0.0.1:2200` prints nothing under `timeout` | output lost when the process is killed | test with `ssh.exe -o BatchMode=yes -p 2200 pxlabs@127.0.0.1` (expect `Permission denied (publickey,password)`) |
 
 ---

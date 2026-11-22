@@ -131,6 +131,7 @@ install_all() {
   fi
 
   echo "== services"
+  install -d -m 755 /run/sshd     # absent until ssh.service has run once this boot; sshd -t needs it
   sshd -t
   systemctl disable --now ssh.socket 2>/dev/null || true
   systemctl enable ssh.service && systemctl restart ssh.service
