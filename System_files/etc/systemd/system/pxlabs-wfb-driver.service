@@ -1,0 +1,14 @@
+# [PXLABS] WSL resets /lib/modules at every start; restore and load the WFB driver
+# before either WFB unit starts. system_wsl_gs.md §6.3, §11.16.
+[Unit]
+Description=PXLABS restore and load AWUS036ACH WFB driver (88XXau_wfb)
+After=systemd-modules-load.service
+Before=wifibroadcast@gs.service wifibroadcast-cluster@gs.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/pxlabs-wfb-driver
+
+[Install]
+WantedBy=multi-user.target

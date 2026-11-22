@@ -5,7 +5,7 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.4 |
+| Revision | 1.5 |
 | Date | 2026-11-22 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
@@ -234,8 +234,12 @@ make -s kernelrelease LOCALVERSION=        # must print $KREL exactly (no traili
 ```bash
 cd $W && git clone https://github.com/svpcom/rtl8812au.git && cd rtl8812au   # v5.2.20 @ 3577999
 env PATH=$SAFEPATH make -j4 KSRC=$W/wsl-kernel KVER=$KREL > $W/drvbuild.log 2>&1
+sudo install -D -m 644 88XXau_wfb.ko /usr/local/lib/pxlabs/88XXau_wfb-$KREL.ko         # persistent copy
 sudo install -D -m 644 88XXau_wfb.ko /lib/modules/$KREL/extra/88XXau_wfb.ko && sudo depmod -a
 sudo install -m 644 System_files/etc/modules-load.d/wfb-8812au.conf /etc/modules-load.d/   # from this repo
+sudo install -m 755 System_files/usr/local/sbin/pxlabs-wfb-driver /usr/local/sbin/
+sudo install -m 644 System_files/etc/systemd/system/pxlabs-wfb-driver.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now pxlabs-wfb-driver.service
 sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
 ```
 
@@ -249,6 +253,8 @@ sudo apt-get install -y ./deb_dist/wfb-ng_25.4.27.73344-0~noble_amd64.deb
 ```
 
 CAUTION: A WSL kernel update invalidates the driver. Repeat §6.2 and §6.3 for the new kernel release.
+
+NOTE: WSL mounts `/lib/modules/$KREL` as an overlay that is reset at every WSL start, so a module installed there does not survive a restart (§11.16). The persistent copy is `/usr/local/lib/pxlabs/88XXau_wfb-$KREL.ko`. `pxlabs-wfb-driver.service` (oneshot, before both WFB units) copies it back, runs `depmod` and loads `88XXau_wfb` at every start. `wfb-8812au.conf` therefore lists only `cfg80211`. The service never fails the boot; on a kernel without a matching driver it logs `no driver for kernel …`.
 
 ---
 
@@ -491,6 +497,7 @@ Results recorded 2026-11-21 (UTC).
 |---|---|---|---|---|
 | 1 | Adapter attached | `usbipd.exe list` | `2-2 … Attached` | Pass |
 | 2 | Driver loaded | `lsmod \| grep 88XXau_wfb` | module listed | Pass |
+| 2a | Driver survives a WSL restart | `wsl --shutdown`, start WSL, `journalctl -b -u pxlabs-wfb-driver` | `restored …`, `88XXau_wfb loaded` | **Open** (rev 1.5) |
 | 3 | Monitor interface | `iw dev` | `wlx00c0cab6db3b type monitor` | Pass |
 | 4 | Key pairing | `journalctl -u wifibroadcast@gs` | `New session detected [mavlink rx]`, `[tunnel rx]` | Pass (04:57:58) |
 | 5 | MAVLink output | bind `127.0.0.1:14550` for 3 s | packets received | Pass (1121 / 3 s) |
@@ -536,6 +543,8 @@ Results recorded 2026-11-21 (UTC).
 | 11.12 | `New-NetIPAddress` / `New-NetFirewallHyperVRule`: `Access is denied` | non-elevated PowerShell | run as administrator |
 | 11.13 | `Unsupported mavlink flags: 0x..` in journal | malformed frame skipped by the stats parser | informational |
 | 11.15 | Cluster unit `failed`: `Connection to 10.5.7.102 closed, aborting` | wfb-ng `--cluster ssh` aborts the whole server (local adapter included) when any node's SSH session ends, e.g. CPE610 unplugged or rebooted | restore the node link; the unit restarts after 5 s (`Restart=on-failure`). CAUTION: on the tracker mount the CPE610 Ethernet and power must not drop during rotation |
+| 11.16 | After a WSL restart: `install_wsl_gs.sh --check` reports `88XXau_wfb.ko differs or missing`; no monitor interface | WSL resets the `/lib/modules/$KREL` overlay at every start, removing the installed module (found 2026-11-22 after the 01:25 UTC restart) | from rev 1.5 `pxlabs-wfb-driver.service` restores and loads it (§6.3). Before rev 1.5: re-run `sudo scripts/install_wsl_gs.sh` |
+| 11.17 | `ssh.service inactive` after a WSL restart | `ssh.service` was started but never enabled; the check tested only `active` | installer enables it; from rev 1.5 the check also reports `ssh.service enabled` |
 | 11.14 | `curl.exe telnet://127.0.0.1:2200` prints nothing under `timeout` | output lost when the process is killed | test with `ssh.exe -o BatchMode=yes -p 2200 pxlabs@127.0.0.1` (expect `Permission denied (publickey,password)`) |
 
 ---
@@ -550,7 +559,7 @@ sudo $REPO/scripts/system_files_sync.sh && git -C $REPO diff
 
 The script copies the paths in `System_files_list.txt` (keys included, permissions preserved) and never commits. Review the diff and commit by hand.
 
-12.2 Verify a host against the repository at any time (read-only): `sudo $REPO/scripts/install_wsl_gs.sh --check`. Recorded 2026-11-21: all 15 files, driver, package and services match. From rev 1.4 the list holds 19 files plus the tracker bridge check.
+12.2 Verify a host against the repository at any time (read-only): `sudo $REPO/scripts/install_wsl_gs.sh --check`. Recorded 2026-11-21: all 15 files, driver, package and services match. From rev 1.5 the list holds 23 files plus the driver, tracker bridge and service checks.
 
 12.3 After a WSL kernel update: rebuild per §6.2–§6.3, then run checklist items 1–3.
 
@@ -567,3 +576,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.2 | 2026-11-21 | Checklist item 19 (video) passed. |
 | 1.3 | 2026-11-21 | mavlink-router v4 MAVLink fan-out (§7.7): G-Control 14550 + tracker 14551; checklist items 20–21. |
 | 1.4 | 2026-11-22 | Antenna tracker bridge deployment (§7.8): service, Wi-Fi drop-in, CLI, magnetometer calibration file tracked; installer deploys `PXLABS_Antenna-Tracker` tag `v1.3.0-test1`; ports §4; checklist items 22–26. |
+| 1.5 | 2026-11-22 | WFB driver persistence across WSL restarts: `pxlabs-wfb-driver.service` + persistent copy in `/usr/local/lib/pxlabs/` (§6.3, §11.16); `ssh.service` enablement checked (§11.17); checklist item 2a. |

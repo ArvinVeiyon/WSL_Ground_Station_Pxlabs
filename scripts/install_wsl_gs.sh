@@ -14,7 +14,8 @@ LIST="$REPO/System_files_list.txt"
 PRE="$REPO/prebuilt"
 KREL_BUILT="6.6.87.2-microsoft-standard-WSL2"
 KO_SRC="$PRE/88XXau_wfb-$KREL_BUILT.ko"
-KO_DST="/lib/modules/$(uname -r)/extra/88XXau_wfb.ko"
+KO_DST="/lib/modules/$(uname -r)/extra/88XXau_wfb.ko"     # reset at every WSL start
+KO_KEEP="/usr/local/lib/pxlabs/88XXau_wfb-$KREL_BUILT.ko"  # persistent copy (§11.16)
 DEB="$PRE/wfb-ng_25.4.27.73344-0~noble_amd64.deb"
 DEB_VER="25.4.27.73344-0~noble"
 ROUTER="$PRE/mavlink-routerd-v4"
@@ -60,13 +61,17 @@ check() {
   done < "$LIST"
   echo "== driver / package / services"
   if [ "$(uname -r)" = "$KREL_BUILT" ]; then
-    cmp -s "$KO_SRC" "$KO_DST" && ok "88XXau_wfb.ko matches prebuilt" || bad "88XXau_wfb.ko differs or missing"
+    cmp -s "$KO_SRC" "$KO_KEEP" && ok "persistent $KO_KEEP matches prebuilt" || bad "persistent $KO_KEEP differs or missing"
+    cmp -s "$KO_SRC" "$KO_DST" && ok "88XXau_wfb.ko restored in /lib/modules" || bad "88XXau_wfb.ko not in /lib/modules (pxlabs-wfb-driver not run this boot?)"
+    lsmod | grep -q '^88XXau_wfb ' && ok "88XXau_wfb loaded" || bad "88XXau_wfb not loaded"
   else bad "kernel $(uname -r) != prebuilt $KREL_BUILT — rebuild driver (§6.2-6.3)"; fi
   [ "$(dpkg-query -W -f='${Version}' wfb-ng 2>/dev/null)" = "$DEB_VER" ] && ok "wfb-ng $DEB_VER" || bad "wfb-ng version"
   cmp -s "$ROUTER" /usr/bin/mavlink-routerd && ok "mavlink-routerd v4 matches prebuilt" || bad "mavlink-routerd differs or missing"
   systemctl is-active mavlink.router.service >/dev/null && ok "mavlink.router active" || bad "mavlink.router inactive"
   [ "$(stat -c %a /root)" = "700" ] && ok "/root mode 700" || bad "/root mode $(stat -c %a /root)"
   systemctl is-enabled ssh.socket >/dev/null 2>&1 && bad "ssh.socket enabled" || ok "ssh.socket disabled"
+  systemctl is-enabled pxlabs-wfb-driver.service >/dev/null 2>&1 && ok "pxlabs-wfb-driver enabled" || bad "pxlabs-wfb-driver not enabled"
+  systemctl is-enabled ssh.service >/dev/null 2>&1 && ok "ssh.service enabled" || bad "ssh.service not enabled"
   systemctl is-active ssh.service >/dev/null && ok "ssh.service active" || bad "ssh.service inactive"
   systemctl is-enabled pxlabs-companion-ssh-fwd.service >/dev/null 2>&1 && ok "pxlabs-companion-ssh-fwd enabled" || bad "pxlabs-companion-ssh-fwd not enabled"
   ss -lnt | grep -qE '0\.0\.0\.0:22 |\[::\]:22 ' && bad "sshd listening on a wildcard address" || ok "sshd loopback only"
@@ -93,6 +98,7 @@ install_all() {
 
   echo "== driver"
   if [ "$(uname -r)" = "$KREL_BUILT" ]; then
+    install -D -m 644 "$KO_SRC" "$KO_KEEP"
     install -D -m 644 "$KO_SRC" "$KO_DST" && depmod -a
   else
     echo "  SKIP  kernel $(uname -r) != $KREL_BUILT — build the driver per §6.2-6.3"
@@ -130,6 +136,7 @@ install_all() {
   systemctl enable ssh.service && systemctl restart ssh.service
   systemctl daemon-reload
   systemctl enable --now pxlabs-companion-ssh-fwd.service
+  systemctl enable --now pxlabs-wfb-driver.service
   systemctl enable --now mavlink.router.service
   [ -f "$TRACKER_DIR/antenna_tracker_bridge.py" ] && systemctl enable antenna-tracker.service && systemctl restart antenna-tracker.service
   modprobe 88XXau_wfb 2>/dev/null || true

@@ -1,0 +1,24 @@
+#!/bin/sh
+# [PXLABS] Restore and load the AWUS036ACH WFB driver (88XXau_wfb) at every WSL start.
+# WSL mounts /lib/modules/<krel> as an overlay that is reset on each start, so a module
+# installed there disappears. The persistent copy lives in /usr/local/lib/pxlabs/.
+# system_wsl_gs.md §6.3 and §11.16. Never fails the boot: exits 0 with a message.
+set -u
+KREL="$(uname -r)"
+SRC="/usr/local/lib/pxlabs/88XXau_wfb-$KREL.ko"
+DST="/lib/modules/$KREL/extra/88XXau_wfb.ko"
+if [ ! -f "$SRC" ]; then
+    echo "pxlabs-wfb-driver: no driver for kernel $KREL ($SRC) - rebuild per system_wsl_gs.md §6.2-6.3"
+    exit 0
+fi
+if ! cmp -s "$SRC" "$DST" 2>/dev/null; then
+    install -D -m 644 "$SRC" "$DST" && depmod -a "$KREL"
+    echo "pxlabs-wfb-driver: restored $DST"
+fi
+modprobe cfg80211 || true
+if modprobe 88XXau_wfb; then
+    echo "pxlabs-wfb-driver: 88XXau_wfb loaded ($KREL)"
+else
+    echo "pxlabs-wfb-driver: modprobe 88XXau_wfb failed"
+fi
+exit 0
