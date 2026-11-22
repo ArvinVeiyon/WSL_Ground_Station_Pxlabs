@@ -1,0 +1,30 @@
+{
+ "date": "2026-11-22",
+ "firmware": "v6",
+ "source": "mag_cal_20261122.csv (126 samples, AZ 18..315 step 15, EL 0/30/60, motors energised)",
+ "model": "m_cal = W @ (m_raw - offset), uT; heading = atan2(x, y) at EL 0",
+ "offset_uT": [
+  -23.52,
+  -9.72,
+  -6.66
+ ],
+ "W": [
+  [
+   0.948,
+   0.0352,
+   0.0038
+  ],
+  [
+   0.0352,
+   0.9707,
+   -0.0518
+  ],
+  [
+   0.0038,
+   -0.0518,
+   1.1927
+  ]
+ ],
+ "result": "EL 0 heading vs AZ after cal: rms 0.9 deg, max 2.4 deg; EL 30/60 need tilt compensation (MPU6050)",
+ "k": 2.5
+}

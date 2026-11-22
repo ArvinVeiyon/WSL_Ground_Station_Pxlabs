@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""
+Control the tracker bridge: tracker status | zero | home | move 90 0 | jog 5 0 | align | track on ...
+With no command: an interactive prompt. See antenna_tracker_bridge.py for the full list.
+"""
+
+import json
+import socket
+import sys
+
+ADDR = ("127.0.0.1", 7411)
+
+
+def show(reply):
+    if reply.startswith("{"):
+        for key, val in json.loads(reply).items():
+            print(f"{key:14} {val}")
+    else:
+        print(reply)
+
+
+def main():
+    try:
+        sock = socket.create_connection(ADDR, timeout=3).makefile("rw", newline="\n")
+    except OSError as e:
+        sys.exit(f"Bridge is not running ({e}). Try: sudo systemctl status antenna-tracker")
+
+    def rpc(line):
+        sock.write(line + "\n")
+        sock.flush()
+        return sock.readline().strip()
+
+    if len(sys.argv) == 3 and sys.argv[1] == "sensor" and sys.argv[2] != "last":
+        # ask, give the Pico a moment over Wi-Fi, then print what came back
+        import time
+        show(rpc(" ".join(sys.argv[1:])))
+        time.sleep(0.8)
+        reply = json.loads(rpc("sensor last"))
+        prefix = {"M": ("MAG", "[BMM350]"), "A": ("IMU", "[MPU6050]"), "G": ("GPS",),
+                  "I": ("I2C",), "T": ("STATUS",), "V": ("VER",), "B": ()}[sys.argv[2]]
+        for p in prefix:
+            for line in reply.get(p, [])[-4 if p == "GPS" else -1:]:
+                print(line)
+        sys.exit(0)
+    if len(sys.argv) >= 3 and sys.argv[1:3] == ["north", "mag"] and sys.argv[3:4] != ["result"]:
+        # the reading takes ~2 s: ask, then wait for the outcome
+        import time
+        reply = rpc(" ".join(sys.argv[1:]))
+        show(reply)
+        if not reply.startswith("OK"):
+            sys.exit(1)
+        for _ in range(40):
+            time.sleep(0.25)
+            result = rpc("north mag result")
+            if result != "reading...":
+                show(result)
+                sys.exit(1 if result.startswith("ERR") else 0)
+        sys.exit("no result yet: try 'tracker north mag result'")
+    if len(sys.argv) > 1:
+        reply = rpc(" ".join(sys.argv[1:]))
+        show(reply)
+        sys.exit(1 if reply.startswith("ERR") else 0)
+
+    while True:
+        try:
+            line = input("tracker> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if line in ("quit", "exit"):
+            return
+        if line:
+            show(rpc(line))
+
+
+if __name__ == "__main__":
+    main()

@@ -5,11 +5,11 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.3 |
-| Date | 2026-11-21 |
+| Revision | 1.4 |
+| Date | 2026-11-22 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
-| Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control) |
+| Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control), `PXLABS_Antenna-Tracker` (tracker hardware, firmware, bridge code — authoritative for everything on the tracker side; `docs/WIRING_AND_BRINGUP.md` there) |
 
 The sections are ordered for execution: a new installation is performed by completing §5 to §7 in order and accepting it against §10.
 
@@ -105,6 +105,9 @@ This table is authoritative for the WSL2 GS.
 | MAVLink from WFB | `127.0.0.1:14560` | UDP | mavlink-routerd (server) | wfb-server `gs_mavlink` peer |
 | MAVLink out | `127.0.0.1:14550` | UDP | mavlink-routerd (client) | G-Control (two-way) |
 | MAVLink to tracker | `127.0.0.1:14551` | UDP | mavlink-routerd (client) | antenna tracker bridge (receive) |
+| Tracker control socket | `127.0.0.1:7411` | TCP | antenna tracker bridge | `tracker` CLI |
+| Tracker viewer | `0.0.0.0:8090` | HTTP | `tracker_view.py` (started by hand) | browser on Windows |
+| Tracker Pico link | `192.168.1.149:2323` | TCP (outbound) | ESP32-S3 on the tracker | antenna tracker bridge (`--port socket://…`) |
 | Video out | `127.0.0.1:5600` | UDP | wfb-server (`gs_video` peer) | G-Control |
 | WFB JSON API | `0.0.0.0:8103` | TCP | wfb-server | G-Control link chips, `wfb-cli` |
 | WFB stats | `0.0.0.0:8003` | TCP | wfb-server | `wfb-cli gs` |
@@ -259,7 +262,7 @@ SF=$REPO/System_files
 RELAY=$HOME/wfb/relay          # clone of git@github.com:ArvinVeiyon/Relay_Station_Pxlabs.git
 ```
 
-`sudo scripts/install_wsl_gs.sh` performs §7.1–§7.6 from `System_files/` (and the prebuilt part of §6). The individual steps below are the reference for that script and for manual recovery.
+`sudo scripts/install_wsl_gs.sh` performs §7.1–§7.8 from `System_files/` (and the prebuilt part of §6). The individual steps below are the reference for that script and for manual recovery.
 
 NOTE: Run the root steps of this section as one script (`sudo bash <script>`). Piping a password into `sudo -S` while a heredoc feeds `sudo tee` writes the password into the target file once sudo credentials are cached.
 
@@ -373,6 +376,37 @@ sudo systemctl daemon-reload && sudo systemctl enable --now mavlink.router.servi
 
 The unit name matches the relay. `[gs_mavlink] peer` in `/etc/wifibroadcast.cfg` must be `connect://127.0.0.1:14560`; restart the active WFB unit after changing it. Expected journal lines: `Opened UDP Server [8]WFB-input: 127.0.0.1:14560`, `Opened UDP Client …GControl: 127.0.0.1:14550`, `…tracker: 127.0.0.1:14551`.
 
+### 7.8 Antenna tracker bridge
+
+The bridge aims the tracker from the MAVLink feed of §7.7 and drives the tracker's Pico 2 over Wi-Fi through the ESP32-S3 on the tracker head. Tracker hardware, firmware, ESP32-S3 bridge and the bridge source are owned by `PXLABS_Antenna-Tracker` (`docs/WIRING_AND_BRINGUP.md`, `docs/ANTENNA_TRACKER.md`); this section covers only the deployment on this host.
+
+| Item | Location on this host | Source |
+|---|---|---|
+| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test1`, installed by `install_wsl_gs.sh` |
+| Tracker repository clone | `/home/pxlabs/PXLABS_Antenna-Tracker` | `git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git` |
+| Service | `/etc/systemd/system/antenna-tracker.service` | `System_files/` |
+| Wi-Fi link drop-in | `/etc/systemd/system/antenna-tracker.service.d/wifi.conf` (`--port socket://192.168.1.149:2323`) | `System_files/` |
+| CLI | `/usr/local/bin/tracker` | `System_files/` (copy of `relay_bridge/tracker` at the tag) |
+| Magnetometer calibration and mounting angle `k` | `/home/pxlabs/.tracker_mag_cal.json` | `System_files/` (unit-specific; recreate per tracker `WIRING_AND_BRINGUP.md` §8.2–8.3 after a sensor change) |
+| Home position | `/home/pxlabs/.tracker_home.json` | not tracked (site-specific, set with `tracker home`) |
+
+Installation (performed by `sudo scripts/install_wsl_gs.sh`):
+
+```bash
+git clone git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git /home/pxlabs/PXLABS_Antenna-Tracker
+sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test1 into /home/pxlabs/antenna_tracker
+```
+
+Python dependencies (`pyserial`, `pymavlink`) are installed for user `pxlabs`; user `pxlabs` is in group `dialout` for the USB fallback.
+
+To change the bridge version, set `TRACKER_TAG` in `scripts/install_wsl_gs.sh`, re-run the installer and commit.
+
+NOTE: The service is enabled with `WantedBy=wifibroadcast-cluster@gs.service` and is deliberately not `PartOf` it: a cluster restart must not restart the bridge, because a bridge restart clears zero and alignment. After a bridge-only restart use `tracker zero keep`.
+
+NOTE: USB fallback: remove `wifi.conf`, `sudo systemctl daemon-reload`, attach the Pico (`usbipd.exe attach --wsl --busid 3-3`), restart the service. The bridge then uses `/dev/ttyACM0`.
+
+CAUTION: The ESP32-S3 address 192.168.1.149 is a DHCP lease on network `Nilan`. Reserve it in the router (MAC `7c:4f:ad:15:33:d0`) or update `wifi.conf` when it changes.
+
 ---
 
 ## 8. Operation
@@ -475,6 +509,11 @@ Results recorded 2026-11-21 (UTC).
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
 | 20 | Tracker MAVLink feed | `pymavlink` listener on `udpin:127.0.0.1:14551`, 8 s | rover messages | Pass (2784 msgs, sys 1; indoors `GPS_RAW_INT` fix 0 → no `GLOBAL_POSITION_INT`) |
 | 21 | G-Control via router | G-Control link after reroute | telemetry live | Pass (operator) |
+| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test1`, `antenna-tracker active` | Files verified against the tag by `cmp` (2026-11-22); full `--check` run **open** |
+| 23 | Tracker over Wi-Fi | `tracker status` | `reachable True`; journal `Pico 2 connected on socket://192.168.1.149:2323` | Pass (2026-11-22) |
+| 24 | Tracker sensors | `tracker sensor V`, `tracker sensor I` | `VER v6 …`, `I2C: 0x14 0x68` | Pass (2026-11-22) |
+| 25 | North from magnetometer | `tracker north mag` (EL 0) | `OK north offset …`, spread < 3° | Pass (129.8°, spread 0.2°) |
+| 26 | ESP32-S3 DHCP reservation | router table | `7c:4f:ad:15:33:d0` → 192.168.1.149 | **Open** |
 | 19 | Video | `journalctl` + `:8103` video rx; G-Control video | `New session detected [video rx]` FEC 8/12; picture in G-Control | Pass (05:40:48; approx. 190 pkt/s out, 15 lost of 217 658; picture confirmed by operator) |
 
 ---
@@ -511,7 +550,7 @@ sudo $REPO/scripts/system_files_sync.sh && git -C $REPO diff
 
 The script copies the paths in `System_files_list.txt` (keys included, permissions preserved) and never commits. Review the diff and commit by hand.
 
-12.2 Verify a host against the repository at any time (read-only): `sudo $REPO/scripts/install_wsl_gs.sh --check`. Recorded 2026-11-21: all 15 files, driver, package and services match.
+12.2 Verify a host against the repository at any time (read-only): `sudo $REPO/scripts/install_wsl_gs.sh --check`. Recorded 2026-11-21: all 15 files, driver, package and services match. From rev 1.4 the list holds 19 files plus the tracker bridge check.
 
 12.3 After a WSL kernel update: rebuild per §6.2–§6.3, then run checklist items 1–3.
 
@@ -527,3 +566,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.1 | 2026-11-21 | Keys tracked (§7.2); `prebuilt/` driver and package with SHA-256 (§6); installer `scripts/install_wsl_gs.sh` with `--check` (§7, §12.2); Windows `setup_host.ps1` (§5); fast-path summary. |
 | 1.2 | 2026-11-21 | Checklist item 19 (video) passed. |
 | 1.3 | 2026-11-21 | mavlink-router v4 MAVLink fan-out (§7.7): G-Control 14550 + tracker 14551; checklist items 20–21. |
+| 1.4 | 2026-11-22 | Antenna tracker bridge deployment (§7.8): service, Wi-Fi drop-in, CLI, magnetometer calibration file tracked; installer deploys `PXLABS_Antenna-Tracker` tag `v1.3.0-test1`; ports §4; checklist items 22–26. |

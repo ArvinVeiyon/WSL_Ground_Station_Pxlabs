@@ -1,0 +1,18 @@
+# [PXLABS] WSL2 GS copy of Antenna_Tracker/relay_bridge/antenna-tracker.service (user pxlabs).
+# Started together with cluster mode (WantedBy), but deliberately NOT PartOf it: the cluster unit
+# restarts on node loss / RF-config apply, and a bridge restart would drop zero + align.
+# Pico 2 = usbipd BUSID 3-3 -> /dev/ttyACM0. MAVLink from mavlink.router.service (14551).
+[Unit]
+Description=Antenna tracker bridge (MAVLink to Pico 2)
+After=mavlink.router.service
+
+[Service]
+User=pxlabs
+SupplementaryGroups=dialout
+WorkingDirectory=/home/pxlabs/antenna_tracker
+ExecStart=/usr/bin/python3 -u /home/pxlabs/antenna_tracker/antenna_tracker_bridge.py --mav udpin:127.0.0.1:14551
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=wifibroadcast-cluster@gs.service

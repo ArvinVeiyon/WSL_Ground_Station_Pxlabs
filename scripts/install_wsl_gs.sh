@@ -18,6 +18,13 @@ KO_DST="/lib/modules/$(uname -r)/extra/88XXau_wfb.ko"
 DEB="$PRE/wfb-ng_25.4.27.73344-0~noble_amd64.deb"
 DEB_VER="25.4.27.73344-0~noble"
 ROUTER="$PRE/mavlink-routerd-v4"
+# Antenna tracker bridge: code comes from the tracker repository at a fixed tag (§7.8)
+TRACKER_REPO="${TRACKER_REPO:-/home/pxlabs/PXLABS_Antenna-Tracker}"
+TRACKER_TAG="v1.3.0-test1"
+TRACKER_DIR="/home/pxlabs/antenna_tracker"
+TRACKER_FILES="relay_bridge/antenna_tracker_bridge.py relay_bridge/tracker relay_bridge/tracker_view.py tracker_route.py"
+# root reading a repo owned by pxlabs: git refuses without safe.directory
+tgit() { git -c safe.directory="$TRACKER_REPO" -C "$TRACKER_REPO" "$@"; }
 GS_USER="pxlabs"
 
 MODE="${1:-install}"
@@ -32,7 +39,7 @@ bad()  { printf '  DIFF  %s\n' "$*"; fail=1; }
 mode_of() {
   case "$1" in
     etc/gs.key|root/.ssh/authorized_keys|home/*/.ssh/*_ed25519) echo 600 ;;
-    usr/local/sbin/*) echo 755 ;;
+    usr/local/sbin/*|usr/local/bin/*) echo 755 ;;
     *) echo 644 ;;
   esac
 }
@@ -63,6 +70,14 @@ check() {
   systemctl is-active ssh.service >/dev/null && ok "ssh.service active" || bad "ssh.service inactive"
   systemctl is-enabled pxlabs-companion-ssh-fwd.service >/dev/null 2>&1 && ok "pxlabs-companion-ssh-fwd enabled" || bad "pxlabs-companion-ssh-fwd not enabled"
   ss -lnt | grep -qE '0\.0\.0\.0:22 |\[::\]:22 ' && bad "sshd listening on a wildcard address" || ok "sshd loopback only"
+  echo "== antenna tracker bridge ($TRACKER_TAG)"
+  if tgit rev-parse -q --verify "$TRACKER_TAG^{commit}" >/dev/null 2>&1; then
+    for f in $TRACKER_FILES; do
+      cmp -s <(tgit show "$TRACKER_TAG:$f") "$TRACKER_DIR/$(basename "$f")" \
+        && ok "$TRACKER_DIR/$(basename "$f") = $TRACKER_TAG" || bad "$TRACKER_DIR/$(basename "$f") differs from $TRACKER_TAG"
+    done
+  else bad "tracker repo $TRACKER_REPO has no tag $TRACKER_TAG"; fi
+  systemctl is-active antenna-tracker.service >/dev/null && ok "antenna-tracker active" || bad "antenna-tracker inactive"
   echo "== WFB mode: standalone=$(systemctl is-active wifibroadcast@gs) cluster=$(systemctl is-active wifibroadcast-cluster@gs)"
   [ $fail -eq 0 ] && echo "RESULT: live system matches repository" || echo "RESULT: differences found"
   return $fail
@@ -94,6 +109,21 @@ install_all() {
   done < "$LIST"
   chmod 700 /root /root/.ssh /home/$GS_USER/.ssh
 
+  echo "== antenna tracker bridge ($TRACKER_TAG from $TRACKER_REPO)"
+  if tgit rev-parse -q --verify "$TRACKER_TAG^{commit}" >/dev/null 2>&1; then
+    install -d -o $GS_USER -g $GS_USER "$TRACKER_DIR"
+    for f in $TRACKER_FILES; do
+      tgit show "$TRACKER_TAG:$f" > "$TRACKER_DIR/$(basename "$f")"
+      chown $GS_USER:$GS_USER "$TRACKER_DIR/$(basename "$f")"
+    done
+    chmod 755 "$TRACKER_DIR/tracker"
+    echo "Antenna_Tracker $TRACKER_TAG ($(tgit rev-parse --short "$TRACKER_TAG^{commit}")), installed $(date -u +%FT%TZ)" > "$TRACKER_DIR/VERSION"
+    usermod -aG dialout $GS_USER
+    echo "  installed $TRACKER_DIR ($TRACKER_TAG)"
+  else
+    echo "  SKIP  $TRACKER_REPO missing or no tag $TRACKER_TAG — clone git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git (§7.8)"
+  fi
+
   echo "== services"
   sshd -t
   systemctl disable --now ssh.socket 2>/dev/null || true
@@ -101,6 +131,7 @@ install_all() {
   systemctl daemon-reload
   systemctl enable --now pxlabs-companion-ssh-fwd.service
   systemctl enable --now mavlink.router.service
+  [ -f "$TRACKER_DIR/antenna_tracker_bridge.py" ] && systemctl enable antenna-tracker.service && systemctl restart antenna-tracker.service
   modprobe 88XXau_wfb 2>/dev/null || true
   echo
   check || true
