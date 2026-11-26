@@ -81,6 +81,8 @@ check() {
       cmp -s <(tgit show "$TRACKER_TAG:$f") "$TRACKER_DIR/$(basename "$f")" \
         && ok "$TRACKER_DIR/$(basename "$f") = $TRACKER_TAG" || bad "$TRACKER_DIR/$(basename "$f") differs from $TRACKER_TAG"
     done
+    cmp -s <(tgit show "$TRACKER_TAG:relay_bridge/tracker") /usr/local/bin/tracker \
+      && ok "/usr/local/bin/tracker = $TRACKER_TAG" || bad "/usr/local/bin/tracker differs from $TRACKER_TAG"
   else bad "tracker repo $TRACKER_REPO has no tag $TRACKER_TAG"; fi
   systemctl is-active antenna-tracker.service >/dev/null && ok "antenna-tracker active" || bad "antenna-tracker inactive"
   echo "== WFB mode: standalone=$(systemctl is-active wifibroadcast@gs) cluster=$(systemctl is-active wifibroadcast-cluster@gs)"
@@ -123,6 +125,8 @@ install_all() {
       chown $GS_USER:$GS_USER "$TRACKER_DIR/$(basename "$f")"
     done
     chmod 755 "$TRACKER_DIR/tracker"
+    # CLI on PATH = the tag's copy (was a separate System_files copy that went stale, rev 1.10)
+    install -m 755 "$TRACKER_DIR/tracker" /usr/local/bin/tracker
     echo "Antenna_Tracker $TRACKER_TAG ($(tgit rev-parse --short "$TRACKER_TAG^{commit}")), installed $(date -u +%FT%TZ)" > "$TRACKER_DIR/VERSION"
     usermod -aG dialout $GS_USER
     echo "  installed $TRACKER_DIR ($TRACKER_TAG)"

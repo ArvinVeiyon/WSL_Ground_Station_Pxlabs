@@ -17,7 +17,6 @@ etc/mavlink-router/main.conf
 etc/systemd/system/mavlink.router.service
 etc/systemd/system/antenna-tracker.service
 etc/systemd/system/antenna-tracker.service.d/wifi.conf
-usr/local/bin/tracker
 home/pxlabs/.tracker_mag_cal.json
 usr/local/sbin/pxlabs-wfb-driver
 etc/systemd/system/pxlabs-wfb-driver.service

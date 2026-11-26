@@ -5,7 +5,7 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.9 |
+| Revision | 1.10 |
 | Date | 2026-11-26 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
@@ -392,7 +392,7 @@ The bridge aims the tracker from the MAVLink feed of §7.7 and drives the tracke
 | Tracker repository clone | `/home/pxlabs/PXLABS_Antenna-Tracker` | `git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git` |
 | Service | `/etc/systemd/system/antenna-tracker.service` | `System_files/` |
 | Wi-Fi link drop-in | `/etc/systemd/system/antenna-tracker.service.d/wifi.conf` (`--port socket://192.168.1.149:2323`) | `System_files/` |
-| CLI | `/usr/local/bin/tracker` | `System_files/` (copy of `relay_bridge/tracker` at the tag) |
+| CLI | `/usr/local/bin/tracker` | `relay_bridge/tracker` at the pinned tag, installed by `install_wsl_gs.sh` (until rev 1.9 a separate `System_files/` copy, which went stale) |
 | Magnetometer calibration and mounting angle `k` | `/home/pxlabs/.tracker_mag_cal.json` | `System_files/` (unit-specific; recreate per tracker `WIRING_AND_BRINGUP.md` §8.2–8.3 after a sensor change) |
 | Home position | `/home/pxlabs/.tracker_home.json` | not tracked (site-specific, set with `tracker home`) |
 
@@ -516,7 +516,7 @@ Results recorded 2026-11-21 (UTC).
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
 | 20 | Tracker MAVLink feed | `pymavlink` listener on `udpin:127.0.0.1:14551`, 8 s | rover messages | Pass (2784 msgs, sys 1; indoors `GPS_RAW_INT` fix 0 → no `GLOBAL_POSITION_INT`) |
 | 21 | G-Control via router | G-Control link after reroute | telemetry live | Pass (operator) |
-| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test6` (incl. `pico_ota.py`), `antenna-tracker active` | **Open for `v1.3.0-test6`** — previous: Pass 2026-11-26 against `v1.3.0-test5` (`RESULT: live system matches repository`, 23 files + 5 tracker files; service connected to the Pico over Wi-Fi, `VER v6.4`) |
+| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test6` (incl. `pico_ota.py`), `/usr/local/bin/tracker = v1.3.0-test6`, `antenna-tracker active` | Partial 2026-11-26 19:00 UTC: installer run with `v1.3.0-test6`; the 5 bridge files and `~/.tracker_mag_cal.json` (2026-11-26, `plane`) verified equal to the tag / repository; bridge active and connected to the Pico (`VER v6.4`). `/usr/local/bin/tracker` was the stale `System_files/` copy (no `ota` follow-up) — fixed in rev 1.10; re-run the installer, then `--check`. Previous: Pass against `v1.3.0-test5` |
 | 23 | Tracker over Wi-Fi | `tracker status` | `reachable True`; journal `Pico 2 connected on socket://192.168.1.149:2323` | Pass (2026-11-22) |
 | 24 | Tracker sensors | `tracker sensor V`, `tracker sensor I` | `VER v6 …`, `I2C: 0x14 0x68` | Pass (2026-11-22) |
 | 25 | North from magnetometer | `tracker north mag` (EL 0) | `OK north offset …`, spread < 3° | Pass (129.8°, spread 0.2°) |
@@ -582,3 +582,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.7 | 2026-11-22 | Installer pins tracker tag `v1.3.0-test4` (labelled `POS` position reply, firmware v6.2; bridge changed — re-run the installer or restart the service). |
 | 1.8 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test5` (firmware v6.4, `tracker ota` Wi-Fi firmware update through the bridge) and deploys the new bridge module `relay_bridge/pico_ota.py`. Installer run 2026-11-26: check 22 pass against `v1.3.0-test5`. |
 | 1.9 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test6` (tilt-free magnetometer heading); `System_files/home/pxlabs/.tracker_mag_cal.json` replaced by the 2026-11-26 calibration (`plane` model, no mounting angle `k` yet: run `tracker north mag learn <bearing>` after installation, then copy the file back here). Check 22 to be repeated against `v1.3.0-test6`. |
+| 1.10 | 2026-11-26 | `/usr/local/bin/tracker` installed from the pinned tracker tag and checked by `--check` (the `System_files/` copy had not followed `v1.3.0-test5` and was removed; `System_files_list.txt` 22 paths) |
