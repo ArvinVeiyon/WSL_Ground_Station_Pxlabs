@@ -5,8 +5,8 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.7 |
-| Date | 2026-11-22 |
+| Revision | 1.8 |
+| Date | 2026-11-26 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
 | Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control), `PXLABS_Antenna-Tracker` (tracker hardware, firmware, bridge code — authoritative for everything on the tracker side; `docs/WIRING_AND_BRINGUP.md` there) |
@@ -388,7 +388,7 @@ The bridge aims the tracker from the MAVLink feed of §7.7 and drives the tracke
 
 | Item | Location on this host | Source |
 |---|---|---|
-| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test4`, installed by `install_wsl_gs.sh` |
+| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `pico_ota.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test5`, installed by `install_wsl_gs.sh` |
 | Tracker repository clone | `/home/pxlabs/PXLABS_Antenna-Tracker` | `git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git` |
 | Service | `/etc/systemd/system/antenna-tracker.service` | `System_files/` |
 | Wi-Fi link drop-in | `/etc/systemd/system/antenna-tracker.service.d/wifi.conf` (`--port socket://192.168.1.149:2323`) | `System_files/` |
@@ -400,7 +400,7 @@ Installation (performed by `sudo scripts/install_wsl_gs.sh`):
 
 ```bash
 git clone git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git /home/pxlabs/PXLABS_Antenna-Tracker
-sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test4 into /home/pxlabs/antenna_tracker
+sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test5 into /home/pxlabs/antenna_tracker
 ```
 
 Python dependencies (`pyserial`, `pymavlink`) are installed for user `pxlabs`; user `pxlabs` is in group `dialout` for the USB fallback.
@@ -580,3 +580,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.5 | 2026-11-22 | WFB driver persistence across WSL restarts: `pxlabs-wfb-driver.service` + persistent copy in `/usr/local/lib/pxlabs/` (§6.3, §11.16); `ssh.service` enablement checked (§11.17); checklist item 2a. | Installer pins tracker tag `v1.3.0-test2` (bridge code identical to `v1.3.0-test1`); installer creates `/run/sshd` (§11.18); checklist 22 passed.
 | 1.6 | 2026-11-22 | Installer pins tracker tag `v1.3.0-test3` (replacement Pico, firmware v6.1 with the ESP32-S3 link on GP16/GP17; bridge code unchanged). |
 | 1.7 | 2026-11-22 | Installer pins tracker tag `v1.3.0-test4` (labelled `POS` position reply, firmware v6.2; bridge changed — re-run the installer or restart the service). |
+| 1.8 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test5` (firmware v6.4, `tracker ota` Wi-Fi firmware update through the bridge) and deploys the new bridge module `relay_bridge/pico_ota.py`. Re-run the installer (sudo); check 22 to be repeated against `v1.3.0-test5`. |
