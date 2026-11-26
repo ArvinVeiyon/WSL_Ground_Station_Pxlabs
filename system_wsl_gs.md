@@ -516,7 +516,7 @@ Results recorded 2026-11-21 (UTC).
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
 | 20 | Tracker MAVLink feed | `pymavlink` listener on `udpin:127.0.0.1:14551`, 8 s | rover messages | Pass (2784 msgs, sys 1; indoors `GPS_RAW_INT` fix 0 → no `GLOBAL_POSITION_INT`) |
 | 21 | G-Control via router | G-Control link after reroute | telemetry live | Pass (operator) |
-| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test4`, `antenna-tracker active` | Pass (2026-11-22, `RESULT: live system matches repository`, 23 files; run against `v1.3.0-test1`, bridge files identical in `v1.3.0-test2`) |
+| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test5` (incl. `pico_ota.py`), `antenna-tracker active` | Pass (2026-11-26, `RESULT: live system matches repository`, 23 files + 5 tracker files; service connected to the Pico over Wi-Fi, `VER v6.4`) |
 | 23 | Tracker over Wi-Fi | `tracker status` | `reachable True`; journal `Pico 2 connected on socket://192.168.1.149:2323` | Pass (2026-11-22) |
 | 24 | Tracker sensors | `tracker sensor V`, `tracker sensor I` | `VER v6 …`, `I2C: 0x14 0x68` | Pass (2026-11-22) |
 | 25 | North from magnetometer | `tracker north mag` (EL 0) | `OK north offset …`, spread < 3° | Pass (129.8°, spread 0.2°) |
@@ -580,4 +580,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.5 | 2026-11-22 | WFB driver persistence across WSL restarts: `pxlabs-wfb-driver.service` + persistent copy in `/usr/local/lib/pxlabs/` (§6.3, §11.16); `ssh.service` enablement checked (§11.17); checklist item 2a. | Installer pins tracker tag `v1.3.0-test2` (bridge code identical to `v1.3.0-test1`); installer creates `/run/sshd` (§11.18); checklist 22 passed.
 | 1.6 | 2026-11-22 | Installer pins tracker tag `v1.3.0-test3` (replacement Pico, firmware v6.1 with the ESP32-S3 link on GP16/GP17; bridge code unchanged). |
 | 1.7 | 2026-11-22 | Installer pins tracker tag `v1.3.0-test4` (labelled `POS` position reply, firmware v6.2; bridge changed — re-run the installer or restart the service). |
-| 1.8 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test5` (firmware v6.4, `tracker ota` Wi-Fi firmware update through the bridge) and deploys the new bridge module `relay_bridge/pico_ota.py`. Re-run the installer (sudo); check 22 to be repeated against `v1.3.0-test5`. |
+| 1.8 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test5` (firmware v6.4, `tracker ota` Wi-Fi firmware update through the bridge) and deploys the new bridge module `relay_bridge/pico_ota.py`. Installer run 2026-11-26: check 22 pass against `v1.3.0-test5`. |
