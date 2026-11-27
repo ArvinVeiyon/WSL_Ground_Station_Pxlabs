@@ -4,8 +4,10 @@
 #   sudo scripts/install_wsl_gs.sh            install / re-install (idempotent)
 #   sudo scripts/install_wsl_gs.sh --check    read-only: compare live system with this repo
 #
-# Does NOT: build from source (§6.2-§6.4), configure Windows (§5), attach the adapter,
-# or enable a WFB mode (operator chooses: wfb-rlyctl use-standalone | use-cluster).
+# Does NOT: build from source (§6.2-§6.4), configure Windows (§5; the adapter auto-attach is the
+# Windows logon task of §5.2.3), or choose a WFB mode (operator: wfb-rlyctl use-standalone | use-cluster).
+# It DOES enable the parent wifibroadcast.service, so the mode chosen with wfb-rlyctl starts at boot
+# (rev 1.13: without it nothing pulled the cluster unit in after a WSL start).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,9 +23,9 @@ DEB_VER="25.4.27.73344-0~noble"
 ROUTER="$PRE/mavlink-routerd-v4"
 # Antenna tracker bridge: code comes from the tracker repository at a fixed tag (§7.8)
 TRACKER_REPO="${TRACKER_REPO:-/home/pxlabs/PXLABS_Antenna-Tracker}"
-TRACKER_TAG="v1.3.0-test7"
+TRACKER_TAG="v1.3.0-test8"
 TRACKER_DIR="/home/pxlabs/antenna_tracker"
-TRACKER_FILES="relay_bridge/antenna_tracker_bridge.py relay_bridge/pico_ota.py relay_bridge/tracker relay_bridge/tracker_view.py tracker_route.py"
+TRACKER_FILES="relay_bridge/antenna_tracker_bridge.py relay_bridge/pico_ota.py relay_bridge/signal_track.py relay_bridge/tracker relay_bridge/tracker_view.py tracker_route.py"
 # root reading a repo owned by pxlabs: git refuses without safe.directory
 tgit() { git -c safe.directory="$TRACKER_REPO" -C "$TRACKER_REPO" "$@"; }
 GS_USER="pxlabs"
@@ -75,6 +77,16 @@ check() {
   systemctl is-active ssh.service >/dev/null && ok "ssh.service active" || bad "ssh.service inactive"
   systemctl is-enabled pxlabs-companion-ssh-fwd.service >/dev/null 2>&1 && ok "pxlabs-companion-ssh-fwd enabled" || bad "pxlabs-companion-ssh-fwd not enabled"
   ss -lnt | grep -qE '0\.0\.0\.0:22 |\[::\]:22 ' && bad "sshd listening on a wildcard address" || ok "sshd loopback only"
+  # [PXLABS] rev 1.13 — start at boot without operator action (§8.1)
+  systemctl is-enabled wifibroadcast.service >/dev/null 2>&1 && ok "wifibroadcast.service (parent) enabled" || bad "wifibroadcast.service not enabled: the WFB mode does not start at boot"
+  if systemctl is-enabled wifibroadcast-cluster@gs >/dev/null 2>&1; then
+    ip route get 10.5.7.102 2>/dev/null | grep -q 'src 10\.5\.7\.100' && ok "route to CPE610 uses src 10.5.7.100" || bad "route to CPE610 does not use src 10.5.7.100 (§11.8a)"
+  fi
+  if ls /sys/class/net | grep -q '^wlx00c0cab6db3b$'; then ok "AWUS036ACH attached (wlx00c0cab6db3b)"; else bad "AWUS036ACH not attached (§5.2.3)"; fi
+  SCHT=/mnt/c/Windows/System32/schtasks.exe
+  if [ -x "$SCHT" ] && "$SCHT" /Query /TN "PXLABS Alfa auto-attach" >/dev/null 2>&1; then ok "Windows task 'PXLABS Alfa auto-attach' present"
+  elif [ -x "$SCHT" ] && "$SCHT" /Query >/dev/null 2>&1; then bad "Windows task 'PXLABS Alfa auto-attach' missing (§5.2.3)"
+  else echo "  SKIP  Windows interop unavailable: check the auto-attach task from Windows (§5.2.3)"; fi
   echo "== antenna tracker bridge ($TRACKER_TAG)"
   if tgit rev-parse -q --verify "$TRACKER_TAG^{commit}" >/dev/null 2>&1; then
     for f in $TRACKER_FILES; do
@@ -143,12 +155,13 @@ install_all() {
   systemctl enable --now pxlabs-companion-ssh-fwd.service
   systemctl enable --now pxlabs-wfb-driver.service
   systemctl enable --now mavlink.router.service
+  systemctl enable wifibroadcast.service     # parent only: pulls in the mode enabled by wfb-rlyctl at boot
   [ -f "$TRACKER_DIR/antenna_tracker_bridge.py" ] && systemctl enable antenna-tracker.service && systemctl restart antenna-tracker.service
   modprobe 88XXau_wfb 2>/dev/null || true
   echo
   check || true
   echo
-  echo "Next: attach the adapter (§5.2.3), then: sudo wfb-rlyctl use-standalone | use-cluster"
+  echo "Next (once per host): Windows task alfa_autoattach_task.ps1 (§5.2.3); sudo wfb-rlyctl use-standalone | use-cluster"
 }
 
 case "$MODE" in

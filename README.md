@@ -19,6 +19,7 @@ over this file.
 | `prebuilt/` | Driver `88XXau_wfb` for kernel 6.6.87.2-microsoft-standard-WSL2 and the wfb-ng 25.4.27 package, with `SHA256SUMS` |
 | `scripts/install_wsl_gs.sh` | Installs §6 (prebuilt) + §7; `--check` compares a live host with the repository |
 | `Windows_files/setup_host.ps1` | Windows administrator steps of §5 |
+| `Windows_files/alfa_autoattach_task.ps1` | Windows logon task that keeps the AWUS036ACH attached to WSL (§5.2.3, not elevated) |
 | `scripts/system_files_sync.sh` | Copies live files into `System_files/`; does not commit |
 | `scripts/gcontrol-ssh.sh` | Enables the G-Control SSH listener `127.0.0.1:2200` (operator-run) |
 

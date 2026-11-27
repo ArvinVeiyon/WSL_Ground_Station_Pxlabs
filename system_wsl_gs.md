@@ -5,7 +5,7 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.12 |
+| Revision | 1.13 |
 | Date | 2026-11-27 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
@@ -16,7 +16,9 @@ The sections are ordered for execution: a new installation is performed by compl
 Fast path for a host on the same WSL kernel (`6.6.87.2-microsoft-standard-WSL2`):
 
 1. Windows: `Windows_files/setup_host.ps1` (Administrator), plus `.wslconfig` and usbipd-win (§5.1, §5.2.1).
+1a. Windows, normal (not elevated) PowerShell: `Windows_files/alfa_autoattach_task.ps1` once (§5.2.3).
 2. WSL: clone this repository to `$HOME/wfb/WSL_Ground_Station_Pxlabs`, run `sudo scripts/install_wsl_gs.sh`.
+2a. WSL: choose the mode once: `sudo wfb-rlyctl use-cluster` (CPE610 connected) or `use-standalone`. With the parent `wifibroadcast.service` enabled by the installer, it then starts at every boot (§8.1).
 3. Operator: `wsl -u root sh scripts/gcontrol-ssh.sh` only if the sshd drop-in is changed (the tracked drop-in already contains it).
 4. Accept: `sudo scripts/install_wsl_gs.sh --check` reports `RESULT: live system matches repository`, then §10.
 
@@ -109,7 +111,7 @@ This table is authoritative for the WSL2 GS.
 | Tracker viewer | `0.0.0.0:8090` | HTTP | `tracker_view.py` (started by hand) | browser on Windows |
 | Tracker Pico link | `192.168.1.149:2323` | TCP (outbound) | ESP32-S3 on the tracker | antenna tracker bridge (`--port socket://…`) |
 | Video out | `127.0.0.1:5600` | UDP | wfb-server (`gs_video` peer) | G-Control |
-| WFB JSON API | `0.0.0.0:8103` | TCP | wfb-server | G-Control link chips, `wfb-cli` |
+| WFB JSON API | `0.0.0.0:8103` | TCP | wfb-server | G-Control link chips, `wfb-cli`, antenna tracker bridge (signal tracking, read only) |
 | WFB stats | `0.0.0.0:8003` | TCP | wfb-server | `wfb-cli gs` |
 | GS tunnel | `gs-wfb 10.5.5.78/24` | IP | wfb-server | drone `10.5.5.87` |
 | Drone SSH forward | `127.0.0.1:2222` | TCP | `pxlabs-companion-ssh-fwd` | G-Control Companion SSH |
@@ -146,13 +148,29 @@ NOTE: Closing the terminal or `wsl --terminate` does not restart the VM and does
 
 5.2.2 **(Admin)** Bind once: `usbipd bind --force --busid 2-2`. The stub driver required a physical replug after the forced bind.
 
-5.2.3 Attach after every WSL start or replug (no administrator rights required; may be run from WSL):
+5.2.3 **Automatic attach (from rev 1.13).** Run `Windows_files/alfa_autoattach_task.ps1` once, in a normal (not elevated) PowerShell as the operator account:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File alfa_autoattach_task.ps1
+```
+
+It registers the per-user logon task **`PXLABS Alfa auto-attach`**, which runs, hidden (`conhost --headless`):
+
+```
+usbipd attach --wsl --hardware-id 0bda:8812 --auto-attach
+```
+
+usbipd then attaches the card at logon (starting WSL if needed) and re-attaches it after every WSL restart, replug or USB reset. The task restarts every minute if it stops (`RestartCount 999`). Registered and verified on this host 2026-11-27 11:15 UTC (state `Running`, `usbipd list` → `2-2 … Attached`). Remove with `Unregister-ScheduledTask -TaskName 'PXLABS Alfa auto-attach' -Confirm:$false`.
+
+5.2.4 Manual attach (fallback, no administrator rights required; may be run from WSL):
 
 ```bash
 "/mnt/c/Program Files/usbipd-win/usbipd.exe" attach --wsl --busid 2-2
 ```
 
-NOTE: The first attach after a replug can fail at USB SetAddress. Repeat the command once.
+NOTE: The first attach after a replug can fail at USB SetAddress: the command exits without error but `lsusb` shows no `0bda:8812`. Repeat the command once (seen again 2026-11-27).
+
+NOTE: Before rev 1.13 the card was not attached after a WSL start, so the WFB server, the MAVLink feed to G-Control and the tracker bridge did not come up (2026-11-27, §11.19).
 
 ### 5.3 Cluster Ethernet (cluster mode only)
 
@@ -388,7 +406,7 @@ The bridge aims the tracker from the MAVLink feed of §7.7 and drives the tracke
 
 | Item | Location on this host | Source |
 |---|---|---|
-| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `pico_ota.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test7`, installed by `install_wsl_gs.sh` |
+| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `pico_ota.py`, `signal_track.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test8`, installed by `install_wsl_gs.sh` |
 | Tracker repository clone | `/home/pxlabs/PXLABS_Antenna-Tracker` | `git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git` |
 | Service | `/etc/systemd/system/antenna-tracker.service` | `System_files/` |
 | Wi-Fi link drop-in | `/etc/systemd/system/antenna-tracker.service.d/wifi.conf` (`--port socket://192.168.1.149:2323`) | `System_files/` |
@@ -400,12 +418,14 @@ Installation (performed by `sudo scripts/install_wsl_gs.sh`):
 
 ```bash
 git clone git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git /home/pxlabs/PXLABS_Antenna-Tracker
-sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test7 into /home/pxlabs/antenna_tracker
+sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test8 into /home/pxlabs/antenna_tracker
 ```
 
 Python dependencies (`pyserial`, `pymavlink`) are installed for user `pxlabs`; user `pxlabs` is in group `dialout` for the USB fallback.
 
 To change the bridge version, set `TRACKER_TAG` in `scripts/install_wsl_gs.sh`, re-run the installer and commit.
+
+7.8.1 **Signal tracking (from `v1.3.0-test8`).** The bridge reads the WFB-NG JSON stats API (`127.0.0.1:8103`, §4) and uses the RSSI of the CPE610 cluster node `10.5.7.102` to correct and, without GPS, replace the GPS aim (tracker `docs/WIRING_AND_BRINGUP.md` §8.5, `docs/SOFTWARE_DESIGN_DESCRIPTION.md` §5.9). Defaults need no change to `wifi.conf`: `--signal on --signal-stats 127.0.0.1:8103 --signal-node 10.5.7.102 --signal-metric rssi`. Signal tracking works only in **cluster mode** with the CPE610 present; in standalone mode (or with the CPE610 absent) the bridge tracks by GPS only. The AWUS036ACH reports a constant RSSI of 16 and is not on the tracker; it is not a signal source.
 
 NOTE: The service is enabled with `WantedBy=wifibroadcast-cluster@gs.service` and is deliberately not `PartOf` it: a cluster restart must not restart the bridge, because a bridge restart clears zero and alignment. After a bridge-only restart use `tracker zero keep`.
 
@@ -419,11 +439,30 @@ CAUTION: The ESP32-S3 address 192.168.1.149 is a DHCP lease on network `Nilan`. 
 
 ### 8.1 Start-up after a WSL start
 
-1. Attach the adapter (§5.2.3).
-2. Confirm `iw dev` lists `wlx00c0cab6db3b`. The module loads automatically.
-3. Start the required mode (§8.2). For cluster mode, connect the CPE610 to the Realtek port first.
+8.1.1 From rev 1.13 the ground station comes up without operator action, provided the one-time items are in place: Windows task `PXLABS Alfa auto-attach` (§5.2.3), `wifibroadcast.service` enabled (installer), mode chosen once with `wfb-rlyctl` (§8.2), CPE610 powered and on the Realtek port for cluster mode.
 
-CAUTION: `wfb-rlyctl use-standalone` and `use-cluster` **enable** the unit at boot (relay behaviour). If WSL starts before the adapter is attached, the unit fails and restarts every 5 s until §5.2.3 is performed.
+| Order | What happens | Owner |
+|---|---|---|
+| 1 | Windows logon: task attaches the AWUS036ACH to WSL (starts WSL if needed) | §5.2.3 |
+| 2 | `pxlabs-wfb-driver.service` restores and loads `88XXau_wfb`; `wlx00c0cab6db3b` appears | §6.3 |
+| 3 | `wifibroadcast.service` (enabled parent) pulls in the enabled mode unit `wifibroadcast-cluster@gs` | §8.2 |
+| 4 | Cluster `ExecStartPre=-/usr/local/sbin/pxlabs-cluster-eth`: adds `10.5.7.100/24` and pins the route source | §7.6 |
+| 5 | wfb-server starts both nodes over SSH (`127.0.0.1`, `10.5.7.102`); if the card is not attached yet the unit fails and retries every 5 s | §7.4 |
+| 6 | `antenna-tracker.service` (wanted by the cluster unit) starts; `mavlink.router` already runs | §7.7, §7.8 |
+
+8.1.2 Verify:
+
+```bash
+iw dev | grep wlx00c0cab6db3b
+systemctl is-active wifibroadcast-cluster@gs antenna-tracker mavlink.router
+ip route get 10.5.7.102                 # ... src 10.5.7.100
+wfb-cli gs                              # [RX: gs mavlink]: antennas 7F000001:* and 0A050766:*
+tracker signal                          # "feed": true, "usable": true with the vehicle on
+```
+
+8.1.3 The tracker zero does not survive a Pico power cycle; after a bridge-only restart use `tracker zero keep` (tracker `WIRING_AND_BRINGUP.md` §8.4).
+
+CAUTION: `wfb-rlyctl use-standalone` and `use-cluster` **enable** the mode unit (relay behaviour), but the mode unit is `WantedBy=wifibroadcast.service`. Until rev 1.13 the installer did not enable that parent, so the enabled mode never started at boot (2026-11-27, §11.19).
 
 ### 8.2 Mode control
 
@@ -516,11 +555,15 @@ Results recorded 2026-11-21 (UTC).
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
 | 20 | Tracker MAVLink feed | `pymavlink` listener on `udpin:127.0.0.1:14551`, 8 s | rover messages | Pass (2784 msgs, sys 1; indoors `GPS_RAW_INT` fix 0 → no `GLOBAL_POSITION_INT`) |
 | 21 | G-Control via router | G-Control link after reroute | telemetry live | Pass (operator) |
-| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test7` (incl. `pico_ota.py`), `/usr/local/bin/tracker = v1.3.0-test7`, `antenna-tracker active` | Partial 2026-11-26 19:00 UTC: installer run with `v1.3.0-test6`; the 5 bridge files and `~/.tracker_mag_cal.json` (2026-11-26, `plane`) verified equal to the tag / repository; bridge active and connected to the Pico (`VER v6.4`). `/usr/local/bin/tracker` was the stale `System_files/` copy (no `ota` follow-up) — fixed in rev 1.10; re-run the installer, then `--check`. Previous: Pass against `v1.3.0-test5` |
+| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test8` (incl. `pico_ota.py`, `signal_track.py`), `/usr/local/bin/tracker = v1.3.0-test8`, `antenna-tracker active` | Partial 2026-11-26 19:00 UTC: installer run with `v1.3.0-test6`; the 5 bridge files and `~/.tracker_mag_cal.json` (2026-11-26, `plane`) verified equal to the tag / repository; bridge active and connected to the Pico (`VER v6.4`). `/usr/local/bin/tracker` was the stale `System_files/` copy (no `ota` follow-up) — fixed in rev 1.10; re-run the installer, then `--check`. Previous: Pass against `v1.3.0-test5` |
 | 23 | Tracker over Wi-Fi | `tracker status` | `reachable True`; journal `Pico 2 connected on socket://192.168.1.149:2323` | Pass (2026-11-22) |
 | 24 | Tracker sensors | `tracker sensor V`, `tracker sensor I` | `VER v6 …`, `I2C: 0x14 0x68` | Pass (2026-11-22) |
 | 25 | North from magnetometer | `tracker north mag` (EL 0) | `OK north offset …`, spread < 3° | Pass (129.8°, spread 0.2°) |
 | 26 | ESP32-S3 DHCP reservation | router table | `7c:4f:ad:15:33:d0` → 192.168.1.149 | **Open** |
+| 27 | Cluster with the CPE610 after the route fix | `ip route get 10.5.7.102`; `wfb-cli gs`; journal | `src 10.5.7.100`; antennas `0A050766:0:0/1` present; no `Exiting with code 1` | Pass 2026-11-27 11:10–11:25 UTC: route `src 10.5.7.100`, CPE610 RSSI 35…60, Diversity 1.33, CPE610 carries 22 of 25 pkt/s uplink, no cluster restart. Before the fix: 4 aborts in 10 min |
+| 28 | Alfa auto-attach task | Windows: `Get-ScheduledTask 'PXLABS Alfa auto-attach'`; `usbipd list` | `Running`; `2-2 … Attached` | Pass 2026-11-27 11:15 UTC (registered from WSL, no elevation) |
+| 29 | Unattended start-up | `wsl --shutdown`, log on / open WSL, wait 1 min, §8.1.2 | all active, both nodes, `tracker signal` feed true | **Open** — needs the installer run (rev 1.13) and a WSL restart |
+| 30 | Tracker signal feed | `tracker signal` | `"feed": true`, node `10.5.7.102` heard | Partial 2026-11-27: bridge `v1.3.0-test8` run by hand on spare ports: `usable: true`, value 50, 20 pkt/s, loss 5 %. Installed service still on `v1.3.0-test7` until the installer is run |
 | 19 | Video | `journalctl` + `:8103` video rx; G-Control video | `New session detected [video rx]` FEC 8/12; picture in G-Control | Pass (05:40:48; approx. 190 pkt/s out, 15 lost of 217 658; picture confirmed by operator) |
 
 ---
@@ -547,6 +590,10 @@ Results recorded 2026-11-21 (UTC).
 | 11.16 | After a WSL restart: `install_wsl_gs.sh --check` reports `88XXau_wfb.ko differs or missing`; no monitor interface | WSL resets the `/lib/modules/$KREL` overlay at every start, removing the installed module (found 2026-11-22 after the 01:25 UTC restart) | from rev 1.5 `pxlabs-wfb-driver.service` restores and loads it (§6.3). Before rev 1.5: re-run `sudo scripts/install_wsl_gs.sh` |
 | 11.17 | `ssh.service inactive` after a WSL restart | `ssh.service` was started but never enabled; the check tested only `active` | installer enables it; from rev 1.5 the check also reports `ssh.service enabled` |
 | 11.18 | Installer stops at `== services`: `Missing privilege separation directory: /run/sshd` | `/run/sshd` exists only after `ssh.service` has started once in the current boot; `sshd -t` requires it | from rev 1.5 the installer creates `/run/sshd` before `sshd -t`; re-run the installer |
+| 11.19 | After a Windows/WSL restart: no link in G-Control; `wifibroadcast-cluster@gs` and `antenna-tracker` `inactive (dead)` with no journal entries; `iw dev` empty; `usbipd list` shows `2-2 … Shared (forced)` | (a) the AWUS036ACH is not re-attached after a WSL start; (b) the mode unit is enabled only under `wifibroadcast.service`, which was disabled, so nothing started it (found 2026-11-27) | (a) Windows task §5.2.3; (b) installer rev 1.13 enables `wifibroadcast.service`. Immediate recovery: §5.2.4, then `sudo systemctl start wifibroadcast-cluster@gs antenna-tracker` |
+| 11.20 | `wfb-cli gs` shows only `7F000001:*` antennas in cluster mode | the CPE610 is not in the cluster (route source §11.8a, CPE610 unpowered, cable) | check §11.8a first; `journalctl -u wifibroadcast-cluster@gs \| grep 10.5.7.102` must show `WFB-ng init done` and `Listen on 11001 for phy0-mon0` |
+| 11.21 | CPE610 RSSI positive (35…60) with SNR 0 | the CPE610 driver reports signal above the noise floor, not dBm | informational; the tracker uses it as a relative value (tracker SDD §5.9.3) |
+| 11.22 | CPE610 shows more packet loss than the laptop card on the bench | the 23 dBi antenna overloads the receiver at a few metres | keep the vehicle ≥ 3–5 m away or turn the dish away on the bench; not a fault |
 | 11.14 | `curl.exe telnet://127.0.0.1:2200` prints nothing under `timeout` | output lost when the process is killed | test with `ssh.exe -o BatchMode=yes -p 2200 pxlabs@127.0.0.1` (expect `Permission denied (publickey,password)`) |
 
 ---
@@ -586,3 +633,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.10 | 2026-11-26 | `/usr/local/bin/tracker` installed from the pinned tracker tag and checked by `--check` (the `System_files/` copy had not followed `v1.3.0-test5` and was removed; `System_files_list.txt` 22 paths) |
 | 1.11 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test7` (axis setup; travel limits saved in `/home/pxlabs/.tracker_limits.json`, unit-specific, not managed by the installer) |
 | 1.12 | 2026-11-27 | `pxlabs-cluster-eth` pins the `10.5.7.0/24` route source to `10.5.7.100` (cluster crash-loop with source `192.168.137.1`); troubleshooting 11.8a |
+| 1.13 | 2026-11-27 | Unattended start-up: Windows logon task `PXLABS Alfa auto-attach` (`Windows_files/alfa_autoattach_task.ps1`, §5.2.3; manual attach now §5.2.4); installer enables the parent `wifibroadcast.service` and `--check` reports it, the CPE610 route source, the card and the Windows task; §8.1 rewritten (boot sequence, verification). Installer pins tracker tag `v1.3.0-test8` (signal tracking) and deploys `relay_bridge/signal_track.py`; §7.8.1. Port table: `:8103` consumer tracker bridge. Checklist 22 updated, 27–30 added; troubleshooting 11.19–11.22 |
