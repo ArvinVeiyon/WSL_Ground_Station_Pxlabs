@@ -5,3 +5,7 @@
 IF=$(ip -o link | awk -F': ' 'tolower($0) ~ /e4:a8:df:c7:63:ae/ {print $2; exit}')
 [ -n "$IF" ] || { echo "pxlabs-cluster-eth: Realtek iface not found"; exit 0; }
 ip -4 addr show dev "$IF" | grep -q '10\.5\.7\.100/' || ip addr add 10.5.7.100/24 dev "$IF" || true
+# [PXLABS] 2026-11-27: the mirrored 10.5.7.0/24 route carries no source, so the kernel picked
+# the ICS address 192.168.137.1 and the CPE610 could not answer (cluster SSH timed out, the
+# whole cluster aborted every ~2 min). Pin the source to 10.5.7.100.
+ip route replace 10.5.7.0/24 dev "$IF" src 10.5.7.100 metric 291 || true

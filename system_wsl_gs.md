@@ -5,8 +5,8 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.11 |
-| Date | 2026-11-26 |
+| Revision | 1.12 |
+| Date | 2026-11-27 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
 | Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control), `PXLABS_Antenna-Tracker` (tracker hardware, firmware, bridge code — authoritative for everything on the tracker side; `docs/WIRING_AND_BRINGUP.md` there) |
@@ -367,7 +367,7 @@ sudo install -D -m 644 $SF/etc/systemd/system/wifibroadcast-cluster@gs.service.d
 sudo systemctl daemon-reload
 ```
 
-`pxlabs-cluster-eth` locates the Realtek interface by MAC `e4:a8:df:c7:63:ae` and adds `10.5.7.100/24` if absent. It runs as `ExecStartPre=-` and never fails the unit.
+`pxlabs-cluster-eth` locates the Realtek interface by MAC `e4:a8:df:c7:63:ae` and adds `10.5.7.100/24` if absent, then pins the source of the `10.5.7.0/24` route to `10.5.7.100` (`ip route replace 10.5.7.0/24 dev <if> src 10.5.7.100 metric 291`). It runs as `ExecStartPre=-` and never fails the unit.
 
 ### 7.7 MAVLink router
 
@@ -537,6 +537,7 @@ Results recorded 2026-11-21 (UTC).
 | 11.6 | Cluster: `Authentication refused: bad ownership or modes for directory /root` | `/root` mode 777 | `chmod 700 /root` |
 | 11.7 | sshd on `0.0.0.0:22` despite `ListenAddress` | `ssh.socket` socket activation | disable `ssh.socket`, use `ssh.service` |
 | 11.8 | Cluster node `10.5.7.102` unreachable from WSL, reachable from Windows | mirrored networking omitted `10.5.7.100` | `pxlabs-cluster-eth` (§7.6) |
+| 11.8a | `10.5.7.100` present on `eth0` but `ssh 10.5.7.102` times out; cluster aborts every ~2 min (`Connection to 10.5.7.102 closed, aborting`); `ip route get 10.5.7.102` shows `src 192.168.137.1` | mirrored `10.5.7.0/24` route has no source address, kernel picks the ICS address; CPE610 cannot reply | `pxlabs-cluster-eth` rev 2026-11-27 pins `src 10.5.7.100` (§7.6). Check: `ping -I 10.5.7.100 10.5.7.102` answers |
 | 11.9 | No CPE610 packets at server | Hyper-V firewall blocks inbound UDP | rule §5.3.2 |
 | 11.10 | G-Control *Save*: `PermissionError: [Errno 13]` | config under Program Files read-only | §5.4 |
 | 11.11 | G-Control mode switch has no effect | relay password not in Credential Manager | §9.2 |
@@ -584,3 +585,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.9 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test6` (tilt-free magnetometer heading); `System_files/home/pxlabs/.tracker_mag_cal.json` replaced by the 2026-11-26 calibration (`plane` model, no mounting angle `k` yet: run `tracker north mag learn <bearing>` after installation, then copy the file back here). Check 22 to be repeated against `v1.3.0-test6`. |
 | 1.10 | 2026-11-26 | `/usr/local/bin/tracker` installed from the pinned tracker tag and checked by `--check` (the `System_files/` copy had not followed `v1.3.0-test5` and was removed; `System_files_list.txt` 22 paths) |
 | 1.11 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test7` (axis setup; travel limits saved in `/home/pxlabs/.tracker_limits.json`, unit-specific, not managed by the installer) |
+| 1.12 | 2026-11-27 | `pxlabs-cluster-eth` pins the `10.5.7.0/24` route source to `10.5.7.100` (cluster crash-loop with source `192.168.137.1`); troubleshooting 11.8a |
