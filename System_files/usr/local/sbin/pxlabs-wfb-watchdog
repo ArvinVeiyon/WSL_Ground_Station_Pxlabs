@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# [PXLABS] WFB RF card watchdog — recovers a "deaf" AWUS036ACH. system_wsl_gs.md §7.9, §11.23.
+#
+# Fault (2026-11-28/29): after a WSL start or a USB/IP re-attach the card keeps receiving other
+# Wi-Fi on ch161 but no WFB frames from the drone. Each WFB start shows a ~50-90 packet burst,
+# then the counters stay flat. A plain restart sometimes fixes it; a USB replug plus restarts did.
+#
+# Detection reads the wfb-server JSON stats feed (127.0.0.1:8103) once per second and counts
+# per-antenna pkt_recv of the LOCAL card (standalone: all antennas; cluster: node 127.0.0.1 in
+# antenna-id bits 63..32). Triggers:
+#   - cluster: the CPE610 hears the drone but the local card has been silent STALL s  (certain)
+#   - the local card heard WFB in this run, then silent STALL s                         (burst-then-stall)
+#   - the local card heard nothing for SILENT s after the start                          (boot failure)
+# A drone that is really off also matches the last two; recovery is then harmless and backs off.
+#
+# LOG-ONLY BY DEFAULT (rev 1.14): with WD_ACT=0 (default) it only logs "LOG-ONLY would run ...".
+# Set WD_ACT=1 in the unit only after the log-only verification of §10 item 31 is accepted
+# (2026-11-29: enabled acting on the live link, it restarted WFB twice + replugged; link dead after).
+#
+# Recovery steps repeat: restart unit, restart unit, stop + USB replug + start. Back-off between
+# attempts grows to 5 min; HEALTHY consecutive seconds of local packets reset it.
+#
+#   pxlabs-wfb-watchdog               service mode (pxlabs-wfb-watchdog.service)
+#   pxlabs-wfb-watchdog --replug      one manual recovery: stop WFB, USB replug, start WFB
+#   touch /run/pxlabs-wfb-watchdog.pause   suspend recovery (bench work); rm to resume
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+PROFILE = os.environ.get("WD_PROFILE", "gs")
+WLAN = os.environ.get("WD_WLAN", "wlx00c0cab6db3b")
+STATS = ("127.0.0.1", int(os.environ.get("WD_STATS_PORT", "8103")))
+STALL_S = int(os.environ.get("WD_STALL_S", "15"))
+SILENT_S = int(os.environ.get("WD_SILENT_S", "60"))
+HEALTHY_S = int(os.environ.get("WD_HEALTHY_S", "30"))
+BACKOFF_S = [20, 20, 60, 120, 300]
+USBIPD = os.environ.get("WD_USBIPD", "/mnt/c/Program Files/usbipd-win/usbipd.exe")
+ACT = os.environ.get("WD_ACT", "0") == "1"
+HWID = "0bda:8812"
+LOCAL_NODE = 0x7F000001          # 127.0.0.1 in the cluster antenna id
+PAUSE = "/run/pxlabs-wfb-watchdog.pause"
+UNITS = (("standalone", f"wifibroadcast@{PROFILE}.service"),
+         ("cluster", f"wifibroadcast-cluster@{PROFILE}.service"))
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def sh(args, timeout=60):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, " ".join((r.stdout + r.stderr).split())
+    except Exception as e:  # timeout, missing binary
+        return -1, str(e)
+
+
+def active_unit():
+    for mode, unit in UNITS:
+        if subprocess.run(["systemctl", "is-active", "--quiet", unit]).returncode == 0:
+            return mode, unit
+    return None, None
+
+
+def card_present():
+    return os.path.exists(f"/sys/class/net/{WLAN}")
+
+
+def wait_card(present, timeout):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if card_present() == present:
+            return True
+        time.sleep(0.5)
+    return card_present() == present
+
+
+def reload_driver():
+    rc, out = sh(["/usr/local/sbin/pxlabs-wfb-driver", "--reload"], 120)
+    log(f"  driver reload rc={rc}: {out}")
+    return wait_card(True, 30)
+
+
+def replug():
+    """Detach the adapter in usbipd-win; the Windows logon task re-attaches it (§5.2.3)."""
+    if not os.access(USBIPD, os.X_OK):
+        log("  usbipd.exe not reachable (Windows interop off?) - reloading the driver instead")
+        return reload_driver()
+    _, raw = sh_raw([USBIPD, "list"])
+    # "Connected:" rows are "<BUSID> <VID:PID> <name> <STATE>"; "Persisted:" rows start with a GUID
+    busid = next((f[0] for f in (l.split() for l in raw.splitlines())
+                  if len(f) > 1 and f[1].lower() == HWID), None)
+    if not busid:
+        log("  adapter 0bda:8812 not listed by usbipd - reloading the driver instead")
+        return reload_driver()
+    rc, out = sh([USBIPD, "detach", "--busid", busid], 30)
+    log(f"  usbipd detach --busid {busid} rc={rc} {out}")
+    wait_card(False, 15)
+    if not wait_card(True, 30):
+        rc, out = sh([USBIPD, "attach", "--wsl", "--busid", busid], 60)
+        log(f"  auto-attach did not return the card in 30 s; usbipd attach rc={rc} {out}")
+        if not wait_card(True, 30):
+            log("  card still absent after attach")
+            return False
+    log("  card attached again")
+    return True
+
+
+def sh_raw(args):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        return r.returncode, r.stdout.replace("\r", "")
+    except Exception as e:
+        return -1, str(e)
+
+
+def recover(step, unit):
+    if step % 3 == 2:
+        log(f"recovery {step + 1}: stop {unit}, USB replug, start")
+        sh(["systemctl", "stop", unit], 120)
+        replug()
+        rc, out = sh(["systemctl", "start", unit], 180)
+    else:
+        log(f"recovery {step + 1}: restart {unit}")
+        rc, out = sh(["systemctl", "restart", unit], 180)
+    if rc:
+        log(f"  systemctl rc={rc}: {out}")
+
+
+def watch_once(mode, unit, state):
+    """Follow one wfb-server run. Returns when the feed closes, the mode changes or a recovery ran."""
+    try:
+        s = socket.create_connection(STATS, timeout=5)
+    except OSError:
+        time.sleep(3)
+        return
+    s.settimeout(1.0)
+    buf = b""
+    is_cluster = mode == "cluster"
+    start = time.monotonic()
+    tick = start + 1.0
+    last_local = None
+    last_remote = None
+    heard = False
+    ok_streak = 0
+    local = remote = 0
+    try:
+        while True:
+            try:
+                chunk = s.recv(65536)
+                if not chunk:
+                    return  # wfb-server stopped/restarted
+                buf += chunk
+            except socket.timeout:
+                pass
+            *lines, buf = buf.split(b"\n")
+            for line in lines:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                t = d.get("type")
+                if t == "settings":
+                    is_cluster = bool(d.get("is_cluster"))
+                elif t == "rx":
+                    for a in d.get("rx_ant_stats") or []:
+                        n = a.get("pkt_recv", 0)
+                        if not is_cluster or (a.get("ant", 0) >> 32) == LOCAL_NODE:
+                            local += n
+                        else:
+                            remote += n
+            now = time.monotonic()
+            if now < tick:
+                continue
+            tick = now + 1.0
+            if local:
+                last_local, heard, ok_streak = now, True, ok_streak + 1
+            else:
+                ok_streak = 0
+            if remote:
+                last_remote = now
+            local = remote = 0
+            if ok_streak == HEALTHY_S and state["step"]:
+                log(f"link healthy for {HEALTHY_S} s after {state['step']} recovery attempt(s)")
+                state["step"] = 0
+                state["next"] = 0.0
+            if int(now - start) % 10 == 0 and active_unit()[1] != unit:
+                return  # operator switched mode (wfb-rlyctl / G-Control)
+            quiet = now - (last_local or start)
+            reason = None
+            if is_cluster and last_remote and now - last_remote < 5 and quiet >= STALL_S:
+                reason = f"CPE610 hears the drone, local card silent {quiet:.0f} s"
+            elif heard and quiet >= STALL_S:
+                reason = f"local card heard WFB, then silent {quiet:.0f} s"
+            elif not heard and now - start >= SILENT_S:
+                reason = f"no WFB frames on the local card {SILENT_S} s after start"
+            if not reason or now < state["next"]:
+                continue
+            if os.path.exists(PAUSE):
+                continue
+            log(f"deaf card suspected ({mode}): {reason}")
+            if not ACT:
+                kind = "stop + USB replug + start" if state["step"] % 3 == 2 else "restart"
+                log(f"LOG-ONLY would run recovery {state['step'] + 1}: {kind} {unit} (WD_ACT=0)")
+                state["next"] = time.monotonic() + BACKOFF_S[min(state["step"], len(BACKOFF_S) - 1)]
+                state["step"] += 1
+                last_local, heard, start = None, False, time.monotonic()   # re-arm as after a restart
+                continue
+            s.close()
+            recover(state["step"], unit)
+            state["next"] = time.monotonic() + BACKOFF_S[min(state["step"], len(BACKOFF_S) - 1)]
+            state["step"] += 1
+            return
+    finally:
+        s.close()
+
+
+def main():
+    if sys.argv[1:] == ["--replug"]:
+        if os.geteuid() != 0:
+            sys.exit("run as root (sudo)")
+        mode, unit = active_unit()
+        if unit:
+            sh(["systemctl", "stop", unit], 120)
+        ok = replug()
+        if unit:
+            rc, out = sh(["systemctl", "start", unit], 180)
+            log(f"started {unit} rc={rc} {out}")
+        sys.exit(0 if ok else 1)
+    if sys.argv[1:]:
+        sys.exit("usage: pxlabs-wfb-watchdog [--replug]")
+    log(f"watching {WLAN} via {STATS[0]}:{STATS[1]} (stall {STALL_S} s, silent {SILENT_S} s, "
+        f"{'ACTING' if ACT else 'LOG-ONLY'})")
+    state = {"step": 0, "next": 0.0}
+    while True:
+        mode, unit = active_unit()
+        if not unit:
+            time.sleep(5)
+            continue
+        watch_once(mode, unit, state)
+
+
+if __name__ == "__main__":
+    main()

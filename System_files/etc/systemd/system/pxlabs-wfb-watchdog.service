@@ -1,0 +1,17 @@
+# /etc/systemd/system/pxlabs-wfb-watchdog.service
+# [PXLABS] Recover a deaf AWUS036ACH (no WFB frames while the card is attached).
+# system_wsl_gs.md §7.9, §11.23. Pause: touch /run/pxlabs-wfb-watchdog.pause
+# LOG-ONLY: WD_ACT=0 logs what it would do. Set WD_ACT=1 only after §10 item 31 is accepted.
+[Unit]
+Description=PXLABS WFB RF card watchdog (deaf AWUS036ACH recovery)
+After=pxlabs-wfb-driver.service wifibroadcast.service
+
+[Service]
+Type=simple
+Environment=WD_ACT=0
+ExecStart=/usr/local/sbin/pxlabs-wfb-watchdog
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

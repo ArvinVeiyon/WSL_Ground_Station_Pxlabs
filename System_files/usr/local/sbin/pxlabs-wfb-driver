@@ -3,7 +3,22 @@
 # WSL mounts /lib/modules/<krel> as an overlay that is reset on each start, so a module
 # installed there disappears. The persistent copy lives in /usr/local/lib/pxlabs/.
 # system_wsl_gs.md §6.3 and §11.16. Never fails the boot: exits 0 with a message.
+#
+#   pxlabs-wfb-driver            boot (ExecStart): restore + modprobe (no-op if already loaded)
+#   pxlabs-wfb-driver --reload   `systemctl reload pxlabs-wfb-driver`: stop the running WFB unit,
+#                                rmmod + modprobe, start it again (rev 1.14, §11.23)
 set -u
+WLAN="wlx00c0cab6db3b"
+RELOAD=0; [ "${1:-}" = "--reload" ] && RELOAD=1
+STOPPED=""
+if [ $RELOAD -eq 1 ]; then
+    for u in wifibroadcast@gs wifibroadcast-cluster@gs; do
+        systemctl is-active --quiet "$u" && systemctl stop "$u" && STOPPED="$STOPPED $u"
+    done
+    if lsmod | grep -q '^88XXau_wfb '; then
+        rmmod 88XXau_wfb && echo "pxlabs-wfb-driver: 88XXau_wfb unloaded" || echo "pxlabs-wfb-driver: rmmod failed"
+    fi
+fi
 KREL="$(uname -r)"
 SRC="/usr/local/lib/pxlabs/88XXau_wfb-$KREL.ko"
 DST="/lib/modules/$KREL/extra/88XXau_wfb.ko"
@@ -20,5 +35,9 @@ if modprobe 88XXau_wfb; then
     echo "pxlabs-wfb-driver: 88XXau_wfb loaded ($KREL)"
 else
     echo "pxlabs-wfb-driver: modprobe 88XXau_wfb failed"
+fi
+if [ -n "$STOPPED" ]; then
+    i=0; while [ ! -e "/sys/class/net/$WLAN" ] && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+    for u in $STOPPED; do systemctl start --no-block "$u"; echo "pxlabs-wfb-driver: started $u"; done
 fi
 exit 0

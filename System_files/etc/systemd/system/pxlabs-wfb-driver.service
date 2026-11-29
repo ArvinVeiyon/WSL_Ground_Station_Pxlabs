@@ -1,5 +1,6 @@
 # [PXLABS] WSL resets /lib/modules at every start; restore and load the WFB driver
 # before either WFB unit starts. system_wsl_gs.md §6.3, §11.16.
+# `systemctl reload` = real rmmod/modprobe with the WFB unit stopped around it (§11.23).
 [Unit]
 Description=PXLABS restore and load AWUS036ACH WFB driver (88XXau_wfb)
 After=systemd-modules-load.service
@@ -9,6 +10,9 @@ Before=wifibroadcast@gs.service wifibroadcast-cluster@gs.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/pxlabs-wfb-driver
+# [PXLABS] rev 1.14: real driver reload (restart only re-runs modprobe, a no-op when loaded)
+ExecReload=/usr/local/sbin/pxlabs-wfb-driver --reload
+TimeoutSec=180
 
 [Install]
 WantedBy=multi-user.target

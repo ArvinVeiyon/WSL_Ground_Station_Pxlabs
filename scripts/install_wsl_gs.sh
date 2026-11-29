@@ -73,6 +73,10 @@ check() {
   [ "$(stat -c %a /root)" = "700" ] && ok "/root mode 700" || bad "/root mode $(stat -c %a /root)"
   systemctl is-enabled ssh.socket >/dev/null 2>&1 && bad "ssh.socket enabled" || ok "ssh.socket disabled"
   systemctl is-enabled pxlabs-wfb-driver.service >/dev/null 2>&1 && ok "pxlabs-wfb-driver enabled" || bad "pxlabs-wfb-driver not enabled"
+  # [PXLABS] rev 1.14 — deaf-card watchdog (§7.9, §11.17)
+  systemctl is-enabled pxlabs-wfb-watchdog.service >/dev/null 2>&1 && ok "pxlabs-wfb-watchdog enabled" || bad "pxlabs-wfb-watchdog not enabled"
+  systemctl is-active pxlabs-wfb-watchdog.service >/dev/null && ok "pxlabs-wfb-watchdog active" || bad "pxlabs-wfb-watchdog inactive"
+  [ -e /run/pxlabs-wfb-watchdog.pause ] && bad "watchdog paused (/run/pxlabs-wfb-watchdog.pause)" || ok "watchdog not paused"
   systemctl is-enabled ssh.service >/dev/null 2>&1 && ok "ssh.service enabled" || bad "ssh.service not enabled"
   systemctl is-active ssh.service >/dev/null && ok "ssh.service active" || bad "ssh.service inactive"
   systemctl is-enabled pxlabs-companion-ssh-fwd.service >/dev/null 2>&1 && ok "pxlabs-companion-ssh-fwd enabled" || bad "pxlabs-companion-ssh-fwd not enabled"
@@ -154,6 +158,7 @@ install_all() {
   systemctl daemon-reload
   systemctl enable --now pxlabs-companion-ssh-fwd.service
   systemctl enable --now pxlabs-wfb-driver.service
+  systemctl enable pxlabs-wfb-watchdog.service && systemctl restart pxlabs-wfb-watchdog.service
   systemctl enable --now mavlink.router.service
   systemctl enable wifibroadcast.service     # parent only: pulls in the mode enabled by wfb-rlyctl at boot
   [ -f "$TRACKER_DIR/antenna_tracker_bridge.py" ] && systemctl enable antenna-tracker.service && systemctl restart antenna-tracker.service

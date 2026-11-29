@@ -20,3 +20,8 @@ etc/systemd/system/antenna-tracker.service.d/wifi.conf
 home/pxlabs/.tracker_mag_cal.json
 usr/local/sbin/pxlabs-wfb-driver
 etc/systemd/system/pxlabs-wfb-driver.service
+usr/local/sbin/pxlabs-wfb-watchdog
+usr/local/sbin/pxlabs-wfb-card-settle
+etc/systemd/system/pxlabs-wfb-watchdog.service
+etc/systemd/system/wifibroadcast@gs.service.d/05-pxlabs-settle.conf
+etc/systemd/system/wifibroadcast-cluster@gs.service.d/05-pxlabs-settle.conf

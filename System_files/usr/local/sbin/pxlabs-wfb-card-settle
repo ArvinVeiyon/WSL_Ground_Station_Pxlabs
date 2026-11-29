@@ -1,0 +1,19 @@
+#!/bin/sh
+# [PXLABS] ExecStartPre of both WFB units: wait until the AWUS036ACH has been attached for
+# SETTLE s (max WAIT s) so WFB does not start in the middle of a USB/IP detach/re-attach.
+# The interface's sysfs ctime is the time it appeared. system_wsl_gs.md §7.9, §8.1.
+# Never fails the unit: exits 0, the unit's own retry handles a missing card.
+WLAN="${1:-wlx00c0cab6db3b}"; SETTLE="${SETTLE:-10}"; WAIT="${WAIT:-60}"
+i=0
+while [ "$i" -lt "$WAIT" ]; do
+    if [ -e "/sys/class/net/$WLAN" ]; then
+        age=$(( $(date +%s) - $(stat -c %Z "/sys/class/net/$WLAN") ))
+        if [ "$age" -ge "$SETTLE" ]; then
+            [ "$i" -gt 0 ] && echo "pxlabs-wfb-card-settle: $WLAN attached ${age} s (waited ${i} s)"
+            exit 0
+        fi
+    fi
+    sleep 1; i=$((i + 1))
+done
+echo "pxlabs-wfb-card-settle: $WLAN not settled after ${WAIT} s, starting anyway"
+exit 0

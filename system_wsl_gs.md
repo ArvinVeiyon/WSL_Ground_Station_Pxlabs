@@ -5,9 +5,9 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.13 |
-| Date | 2026-11-27 |
-| Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). |
+| Revision | 1.14 |
+| Date | 2026-11-29 |
+| Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). Deaf-card watchdog (§7.9) released **log-only**; recovery is manual (§11.23). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
 | Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control), `PXLABS_Antenna-Tracker` (tracker hardware, firmware, bridge code — authoritative for everything on the tracker side; `docs/WIRING_AND_BRINGUP.md` there) |
 
@@ -433,6 +433,28 @@ NOTE: USB fallback: remove `wifi.conf`, `sudo systemctl daemon-reload`, attach t
 
 CAUTION: The ESP32-S3 address 192.168.1.149 is a DHCP lease on network `Nilan`. Reserve it in the router (MAC `7c:4f:ad:15:33:d0`) or update `wifi.conf` when it changes.
 
+### 7.9 RF card start-up settle and deaf-card watchdog
+
+7.9.1 **Fault.** After a WSL start or a USB/IP re-attach the AWUS036ACH can go *deaf*: it stays attached, in monitor mode on ch161 and keeps receiving other Wi-Fi (legacy 12 Mb/s frames), but receives no WFB frames (MCS 1) from the drone. Each WFB start shows a burst of 40–90 packets, then the `:8103` counters stay flat. Seen 2026-11-28 and 2026-11-29 (§11.23).
+
+CAUTION: Foreign Wi-Fi frames on the card do **not** prove the card is healthy. Count WFB frames (`SA:57:42:…`), §11.23.
+
+7.9.2 **Components (rev 1.14).**
+
+| Item | Location | Function |
+|---|---|---|
+| Settle wait | `/usr/local/sbin/pxlabs-wfb-card-settle`, `ExecStartPre=-` in `/etc/systemd/system/wifibroadcast@gs.service.d/05-pxlabs-settle.conf` and `wifibroadcast-cluster@gs.service.d/05-pxlabs-settle.conf` | Delays WFB start until `wlx00c0cab6db3b` has existed for 10 s (sysfs ctime), max 60 s; never fails the unit. No delay for a card attached earlier. |
+| Driver reload | `pxlabs-wfb-driver --reload` = `sudo systemctl reload pxlabs-wfb-driver` | Stops the running WFB unit, `rmmod`/`modprobe 88XXau_wfb`, starts it again. `systemctl restart pxlabs-wfb-driver` only re-runs `modprobe`, a no-op while the module is loaded. |
+| Watchdog | `/usr/local/sbin/pxlabs-wfb-watchdog`, `/etc/systemd/system/pxlabs-wfb-watchdog.service` | Reads `127.0.0.1:8103` once per second, counts local-card `pkt_recv` (cluster: node `7F000001`). Triggers: CPE610 hears the drone while the local card is silent 15 s; local card heard WFB then silent 15 s; nothing for 60 s after start. Recovery cycle: restart, restart, stop + USB replug + start; back-off 20 s → 300 s; reset after 30 s of local packets. |
+| Manual replug | `sudo pxlabs-wfb-watchdog --replug` | Stops WFB, `usbipd.exe detach` (the §5.2.3 task re-attaches), starts WFB. |
+
+7.9.3 **Log-only.** The unit sets `Environment=WD_ACT=0`: the watchdog logs `LOG-ONLY would run recovery …` and acts on nothing. Enabled acting on the live link on 2026-11-29 08:10 UTC it restarted WFB twice and replugged the card within 2 min and the link was down afterwards (§11.23). Acting (`WD_ACT=1` in a drop-in) requires §10 item 31 to pass and the operator's agreement. Its restart and replug actions are not a verified fix (§11.23).
+
+```bash
+journalctl -u pxlabs-wfb-watchdog -f                 # decisions, LOG-ONLY lines
+sudo touch /run/pxlabs-wfb-watchdog.pause            # suspend (cleared at WSL start)
+```
+
 ---
 
 ## 8. Operation
@@ -445,10 +467,12 @@ CAUTION: The ESP32-S3 address 192.168.1.149 is a DHCP lease on network `Nilan`. 
 |---|---|---|
 | 1 | Windows logon: task attaches the AWUS036ACH to WSL (starts WSL if needed) | §5.2.3 |
 | 2 | `pxlabs-wfb-driver.service` restores and loads `88XXau_wfb`; `wlx00c0cab6db3b` appears | §6.3 |
+| 2a | Mode unit `ExecStartPre=-pxlabs-wfb-card-settle` waits until the card has been attached 10 s | §7.9 |
 | 3 | `wifibroadcast.service` (enabled parent) pulls in the enabled mode unit `wifibroadcast-cluster@gs` | §8.2 |
 | 4 | Cluster `ExecStartPre=-/usr/local/sbin/pxlabs-cluster-eth`: adds `10.5.7.100/24` and pins the route source | §7.6 |
 | 5 | wfb-server starts both nodes over SSH (`127.0.0.1`, `10.5.7.102`); if the card is not attached yet the unit fails and retries every 5 s | §7.4 |
 | 6 | `antenna-tracker.service` (wanted by the cluster unit) starts; `mavlink.router` already runs | §7.7, §7.8 |
+| 7 | `pxlabs-wfb-watchdog` (log-only) follows `:8103`; check the link per §11.23 if it logs a deaf card | §7.9 |
 
 8.1.2 Verify:
 
@@ -564,6 +588,8 @@ Results recorded 2026-11-21 (UTC).
 | 28 | Alfa auto-attach task | Windows: `Get-ScheduledTask 'PXLABS Alfa auto-attach'`; `usbipd list` | `Running`; `2-2 … Attached` | Pass 2026-11-27 11:15 UTC (registered from WSL, no elevation) |
 | 29 | Unattended start-up | `wsl --shutdown`, log on / open WSL, wait 1 min, §8.1.2 | all active, both nodes, `tracker signal` feed true | **Open** — needs the installer run (rev 1.13) and a WSL restart |
 | 30 | Tracker signal feed | `tracker signal` | `"feed": true`, node `10.5.7.102` heard | Partial 2026-11-27: bridge `v1.3.0-test8` run by hand on spare ports: `usable: true`, value 50, 20 pkt/s, loss 5 %. Installed service still on `v1.3.0-test7` until the installer is run |
+| 31 | Watchdog log-only verification | `journalctl -u pxlabs-wfb-watchdog` over normal use incl. one real deaf-card event, compared with the operator's link state | every `deaf card suspected` line matches a real outage; no line while the link is good | **Open** — watchdog disabled 2026-11-29 08:12 UTC; to be enabled log-only by the installer |
+| 32 | Deaf-card recovery | §11.23 procedure on a real deaf-card event | WFB frames at ~330 /s, all three sessions `out` > 0 after the capture ends | Partial 2026-11-29: worked 08:00 and 08:16 UTC; mechanism unproven |
 | 19 | Video | `journalctl` + `:8103` video rx; G-Control video | `New session detected [video rx]` FEC 8/12; picture in G-Control | Pass (05:40:48; approx. 190 pkt/s out, 15 lost of 217 658; picture confirmed by operator) |
 
 ---
@@ -594,6 +620,7 @@ Results recorded 2026-11-21 (UTC).
 | 11.20 | `wfb-cli gs` shows only `7F000001:*` antennas in cluster mode | the CPE610 is not in the cluster (route source §11.8a, CPE610 unpowered, cable) | check §11.8a first; `journalctl -u wifibroadcast-cluster@gs \| grep 10.5.7.102` must show `WFB-ng init done` and `Listen on 11001 for phy0-mon0` |
 | 11.21 | CPE610 RSSI positive (35…60) with SNR 0 | the CPE610 driver reports signal above the noise floor, not dBm | informational; the tracker uses it as a relative value (tracker SDD §5.9.3) |
 | 11.22 | CPE610 shows more packet loss than the laptop card on the bench | the 23 dBi antenna overloads the receiver at a few metres | keep the vehicle ≥ 3–5 m away or turn the dish away on the bench; not a fault |
+| 11.23 | No link in G-Control; `wifibroadcast@gs` active, card in monitor ch161, `usbipd list` `Attached`; `:8103` counters: one burst of 40–90 packets after start, then flat | **Deaf card** (§7.9.1): the AWUS036ACH receives other Wi-Fi but no WFB frames. Cause unknown (rtl8812au over USB/IP suspected). At each WFB start dmesg shows `entered`/`left`/`entered promiscuous mode` | **Diagnose:** `sudo timeout 10 tcpdump -i wlx00c0cab6db3b -nn -e \| grep -c 57:42` = 0 with the drone on. **Recover (worked 2026-11-29 08:00 and 08:16 UTC):** `sudo systemctl stop wifibroadcast@gs; sudo systemctl start wifibroadcast@gs`, wait until `iw dev wlx00c0cab6db3b info` shows `channel 161`, then **immediately** `sudo timeout 20 tcpdump -i wlx00c0cab6db3b -nn -e > /dev/null`; the link stays up after the capture ends. Did **not** recover it: `systemctl restart pxlabs-wfb-driver` (no reload, §7.9.2), `rmmod`/`modprobe`, USB replug (`pxlabs-wfb-watchdog --replug`), plain restarts. Hypothesis (unproven): the capture's promiscuous reference holds the card through the start-up toggle. If it recurs, try the capture step alone first |
 | 11.14 | `curl.exe telnet://127.0.0.1:2200` prints nothing under `timeout` | output lost when the process is killed | test with `ssh.exe -o BatchMode=yes -p 2200 pxlabs@127.0.0.1` (expect `Permission denied (publickey,password)`) |
 
 ---
@@ -634,3 +661,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.11 | 2026-11-26 | Installer pins tracker tag `v1.3.0-test7` (axis setup; travel limits saved in `/home/pxlabs/.tracker_limits.json`, unit-specific, not managed by the installer) |
 | 1.12 | 2026-11-27 | `pxlabs-cluster-eth` pins the `10.5.7.0/24` route source to `10.5.7.100` (cluster crash-loop with source `192.168.137.1`); troubleshooting 11.8a |
 | 1.13 | 2026-11-27 | Unattended start-up: Windows logon task `PXLABS Alfa auto-attach` (`Windows_files/alfa_autoattach_task.ps1`, §5.2.3; manual attach now §5.2.4); installer enables the parent `wifibroadcast.service` and `--check` reports it, the CPE610 route source, the card and the Windows task; §8.1 rewritten (boot sequence, verification). Installer pins tracker tag `v1.3.0-test8` (signal tracking) and deploys `relay_bridge/signal_track.py`; §7.8.1. Port table: `:8103` consumer tracker bridge. Checklist 22 updated, 27–30 added; troubleshooting 11.19–11.22 |
+| 1.14 | 2026-11-29 | Deaf AWUS036ACH (§7.9, §11.23): start-up settle wait `pxlabs-wfb-card-settle` (drop-ins for both mode units); `pxlabs-wfb-driver --reload` / `systemctl reload` = real driver reload; watchdog `pxlabs-wfb-watchdog` released **log-only** (`WD_ACT=0`) after the acting version took the live link down on 2026-11-29; manual recovery procedure with the start-up capture. §8.1 steps 2a and 7; checklist 31–32; installer installs and enables the watchdog (log-only) and `--check` reports it. `System_files_list.txt` 27 paths |
