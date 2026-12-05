@@ -5,8 +5,8 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.14 |
-| Date | 2026-11-29 |
+| Revision | 1.15 |
+| Date | 2026-12-05 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). Deaf-card watchdog (§7.9) released **log-only**; recovery is manual (§11.23). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
 | Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control), `PXLABS_Antenna-Tracker` (tracker hardware, firmware, bridge code — authoritative for everything on the tracker side; `docs/WIRING_AND_BRINGUP.md` there) |
@@ -109,7 +109,7 @@ This table is authoritative for the WSL2 GS.
 | MAVLink to tracker | `127.0.0.1:14551` | UDP | mavlink-routerd (client) | antenna tracker bridge (receive) |
 | Tracker control socket | `127.0.0.1:7411` | TCP | antenna tracker bridge | `tracker` CLI |
 | Tracker viewer | `0.0.0.0:8090` | HTTP | `tracker_view.py` (started by hand) | browser on Windows |
-| Tracker Pico link | `192.168.1.149:2323` | TCP (outbound) | ESP32-S3 on the tracker | antenna tracker bridge (`--port socket://…`) |
+| Tracker Pico link | `127.0.0.1:2323` (BLE helper), ESP on local /24 `:2323` (auto), `192.168.4.1:2323` | TCP (outbound) | ESP32-S3 on the tracker (§7.8.2) | antenna tracker bridge (`--port socket://…`) |
 | Video out | `127.0.0.1:5600` | UDP | wfb-server (`gs_video` peer) | G-Control |
 | WFB JSON API | `0.0.0.0:8103` | TCP | wfb-server | G-Control link chips, `wfb-cli`, antenna tracker bridge (signal tracking, read only) |
 | WFB stats | `0.0.0.0:8003` | TCP | wfb-server | `wfb-cli gs` |
@@ -406,10 +406,10 @@ The bridge aims the tracker from the MAVLink feed of §7.7 and drives the tracke
 
 | Item | Location on this host | Source |
 |---|---|---|
-| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `pico_ota.py`, `signal_track.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test8`, installed by `install_wsl_gs.sh` |
+| Bridge code | `/home/pxlabs/antenna_tracker/` (`antenna_tracker_bridge.py`, `pico_ota.py`, `signal_track.py`, `tracker`, `tracker_view.py`, `tracker_route.py`, `VERSION`) | `PXLABS_Antenna-Tracker` tag `v1.3.0-test9`, installed by `install_wsl_gs.sh` |
 | Tracker repository clone | `/home/pxlabs/PXLABS_Antenna-Tracker` | `git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git` |
 | Service | `/etc/systemd/system/antenna-tracker.service` | `System_files/` |
-| Wi-Fi link drop-in | `/etc/systemd/system/antenna-tracker.service.d/wifi.conf` (`--port socket://192.168.1.149:2323`) | `System_files/` |
+| Wi-Fi link drop-in | `/etc/systemd/system/antenna-tracker.service.d/wifi.conf` (`--port socket://127.0.0.1:2323,socket://auto:2323,socket://192.168.4.1:2323`, §7.8.2) | `System_files/` |
 | CLI | `/usr/local/bin/tracker` | `relay_bridge/tracker` at the pinned tag, installed by `install_wsl_gs.sh` (until rev 1.9 a separate `System_files/` copy, which went stale) |
 | Magnetometer calibration and mounting angle `k` | `/home/pxlabs/.tracker_mag_cal.json` | `System_files/` (unit-specific; recreate per tracker `WIRING_AND_BRINGUP.md` §8.2–8.3 after a sensor change) |
 | Home position | `/home/pxlabs/.tracker_home.json` | not tracked (site-specific, set with `tracker home`) |
@@ -418,7 +418,7 @@ Installation (performed by `sudo scripts/install_wsl_gs.sh`):
 
 ```bash
 git clone git@github.com:ArvinVeiyon/PXLABS_Antenna-Tracker.git /home/pxlabs/PXLABS_Antenna-Tracker
-sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test8 into /home/pxlabs/antenna_tracker
+sudo $REPO/scripts/install_wsl_gs.sh        # deploys v1.3.0-test9 into /home/pxlabs/antenna_tracker
 ```
 
 Python dependencies (`pyserial`, `pymavlink`) are installed for user `pxlabs`; user `pxlabs` is in group `dialout` for the USB fallback.
@@ -431,7 +431,15 @@ NOTE: The service is enabled with `WantedBy=wifibroadcast-cluster@gs.service` an
 
 NOTE: USB fallback: remove `wifi.conf`, `sudo systemctl daemon-reload`, attach the Pico (`usbipd.exe attach --wsl --busid 3-3`), restart the service. The bridge then uses `/dev/ttyACM0`.
 
-CAUTION: The ESP32-S3 address 192.168.1.149 is a DHCP lease on network `Nilan`. Reserve it in the router (MAC `7c:4f:ad:15:33:d0`) or update `wifi.conf` when it changes.
+7.8.2 **Field link (from `v1.3.0-test9`).** `wifi.conf` gives the bridge three links, tried in order on every (re)connect (tracker `docs/WIRING_AND_BRINGUP.md` §7.2, §7.5, §7.6):
+
+| Order | Port | Used when |
+|---|---|---|
+| 1 | `socket://127.0.0.1:2323` | Windows `BLE_LINK.bat` is running and the BLE link to the ESP32-S3 is up (it listens only while BLE is connected). WSL mirrored networking makes the Windows listener reachable on `127.0.0.1` |
+| 2 | `socket://auto:2323` | ESP32-S3 has joined the same Wi-Fi as the laptop (home router, phone hotspot, field router). The bridge sweeps the local /24 for the ESP setup page (`PXLABS tracker`, ~2.4 s) |
+| 3 | `socket://192.168.4.1:2323` | Laptop has joined the ESP access point `PXLABS-TRACKER` (last resort: the laptop then has no internet) |
+
+NOTE: A DHCP reservation for the ESP32-S3 is no longer required. The former fixed address `192.168.1.149` (lease on network `Nilan`, MAC `7c:4f:ad:15:33:d0`) is found by `auto`.
 
 ### 7.9 RF card start-up settle and deaf-card watchdog
 
@@ -579,11 +587,11 @@ Results recorded 2026-11-21 (UTC).
 | 18 | `.wslconfig` limits | `free -h`, `nproc` | ~4.8 GiB, 8 | **Open** — VM not yet restarted |
 | 20 | Tracker MAVLink feed | `pymavlink` listener on `udpin:127.0.0.1:14551`, 8 s | rover messages | Pass (2784 msgs, sys 1; indoors `GPS_RAW_INT` fix 0 → no `GLOBAL_POSITION_INT`) |
 | 21 | G-Control via router | G-Control link after reroute | telemetry live | Pass (operator) |
-| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test8` (incl. `pico_ota.py`, `signal_track.py`), `/usr/local/bin/tracker = v1.3.0-test8`, `antenna-tracker active` | Partial 2026-11-26 19:00 UTC: installer run with `v1.3.0-test6`; the 5 bridge files and `~/.tracker_mag_cal.json` (2026-11-26, `plane`) verified equal to the tag / repository; bridge active and connected to the Pico (`VER v6.4`). `/usr/local/bin/tracker` was the stale `System_files/` copy (no `ota` follow-up) — fixed in rev 1.10; re-run the installer, then `--check`. Previous: Pass against `v1.3.0-test5` |
-| 23 | Tracker over Wi-Fi | `tracker status` | `reachable True`; journal `Pico 2 connected on socket://192.168.1.149:2323` | Pass (2026-11-22) |
+| 22 | Tracker bridge deployed | `sudo scripts/install_wsl_gs.sh --check` | `antenna_tracker … = v1.3.0-test9` (incl. `pico_ota.py`, `signal_track.py`), `/usr/local/bin/tracker = v1.3.0-test9`, `antenna-tracker active` | Partial 2026-11-26 19:00 UTC: installer run with `v1.3.0-test6`; the 5 bridge files and `~/.tracker_mag_cal.json` (2026-11-26, `plane`) verified equal to the tag / repository; bridge active and connected to the Pico (`VER v6.4`). `/usr/local/bin/tracker` was the stale `System_files/` copy (no `ota` follow-up) — fixed in rev 1.10; re-run the installer, then `--check`. Previous: Pass against `v1.3.0-test5` |
+| 23 | Tracker over Wi-Fi | `tracker status` | `reachable True`; journal `Pico 2 connected on socket://…:2323` | Pass (2026-11-22, fixed address). From rev 1.15 re-test with the port list of §7.8.2: **Open** |
 | 24 | Tracker sensors | `tracker sensor V`, `tracker sensor I` | `VER v6 …`, `I2C: 0x14 0x68` | Pass (2026-11-22) |
 | 25 | North from magnetometer | `tracker north mag` (EL 0) | `OK north offset …`, spread < 3° | Pass (129.8°, spread 0.2°) |
-| 26 | ESP32-S3 DHCP reservation | router table | `7c:4f:ad:15:33:d0` → 192.168.1.149 | **Open** |
+| 26 | ESP32-S3 DHCP reservation | router table | `7c:4f:ad:15:33:d0` → 192.168.1.149 | Not required from rev 1.15 (§7.8.2 `auto`) |
 | 27 | Cluster with the CPE610 after the route fix | `ip route get 10.5.7.102`; `wfb-cli gs`; journal | `src 10.5.7.100`; antennas `0A050766:0:0/1` present; no `Exiting with code 1` | Pass 2026-11-27 11:10–11:25 UTC: route `src 10.5.7.100`, CPE610 RSSI 35…60, Diversity 1.33, CPE610 carries 22 of 25 pkt/s uplink, no cluster restart. Before the fix: 4 aborts in 10 min |
 | 28 | Alfa auto-attach task | Windows: `Get-ScheduledTask 'PXLABS Alfa auto-attach'`; `usbipd list` | `Running`; `2-2 … Attached` | Pass 2026-11-27 11:15 UTC (registered from WSL, no elevation) |
 | 29 | Unattended start-up | `wsl --shutdown`, log on / open WSL, wait 1 min, §8.1.2 | all active, both nodes, `tracker signal` feed true | **Open** — needs the installer run (rev 1.13) and a WSL restart |
@@ -662,3 +670,4 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.12 | 2026-11-27 | `pxlabs-cluster-eth` pins the `10.5.7.0/24` route source to `10.5.7.100` (cluster crash-loop with source `192.168.137.1`); troubleshooting 11.8a |
 | 1.13 | 2026-11-27 | Unattended start-up: Windows logon task `PXLABS Alfa auto-attach` (`Windows_files/alfa_autoattach_task.ps1`, §5.2.3; manual attach now §5.2.4); installer enables the parent `wifibroadcast.service` and `--check` reports it, the CPE610 route source, the card and the Windows task; §8.1 rewritten (boot sequence, verification). Installer pins tracker tag `v1.3.0-test8` (signal tracking) and deploys `relay_bridge/signal_track.py`; §7.8.1. Port table: `:8103` consumer tracker bridge. Checklist 22 updated, 27–30 added; troubleshooting 11.19–11.22 |
 | 1.14 | 2026-11-29 | Deaf AWUS036ACH (§7.9, §11.23): start-up settle wait `pxlabs-wfb-card-settle` (drop-ins for both mode units); `pxlabs-wfb-driver --reload` / `systemctl reload` = real driver reload; watchdog `pxlabs-wfb-watchdog` released **log-only** (`WD_ACT=0`) after the acting version took the live link down on 2026-11-29; manual recovery procedure with the start-up capture. §8.1 steps 2a and 7; checklist 31–32; installer installs and enables the watchdog (log-only) and `--check` reports it. `System_files_list.txt` 27 paths |
+| 1.15 | 2026-12-05 | Installer pins tracker tag `v1.3.0-test9` (field link). `wifi.conf` port list BLE → Wi-Fi auto-search → ESP access point (§7.8.2); DHCP reservation for the ESP32-S3 no longer required. Port table, checklist 22, 23, 26 updated. Not yet hardware-verified |

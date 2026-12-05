@@ -23,7 +23,7 @@ DEB_VER="25.4.27.73344-0~noble"
 ROUTER="$PRE/mavlink-routerd-v4"
 # Antenna tracker bridge: code comes from the tracker repository at a fixed tag (§7.8)
 TRACKER_REPO="${TRACKER_REPO:-/home/pxlabs/PXLABS_Antenna-Tracker}"
-TRACKER_TAG="v1.3.0-test8"
+TRACKER_TAG="v1.3.0-test9"
 TRACKER_DIR="/home/pxlabs/antenna_tracker"
 TRACKER_FILES="relay_bridge/antenna_tracker_bridge.py relay_bridge/pico_ota.py relay_bridge/signal_track.py relay_bridge/tracker relay_bridge/tracker_view.py tracker_route.py"
 # root reading a repo owned by pxlabs: git refuses without safe.directory
