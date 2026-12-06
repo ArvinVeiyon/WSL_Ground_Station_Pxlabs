@@ -1,0 +1,184 @@
+#!/usr/bin/python3
+"""[PXLABS] WFB-NG adapter selection for the STANDALONE ground station (wifibroadcast@gs).
+
+  pxlabs-wfb-adapter status            JSON: cards, mode, selection, cluster local wlans, key fingerprint
+  pxlabs-wfb-adapter select auto       standalone uses every wfb-ng card ($(wfb-nics), the default)
+  pxlabs-wfb-adapter select <wlx...>   standalone uses only these cards (space separated)
+  pxlabs-wfb-adapter restart           restart standalone WFB (refused while cluster runs)
+
+Cluster mode is NEVER touched: the selection lives in /etc/pxlabs/wfb-standalone.env, which only the
+wifibroadcast@gs drop-in 20-pxlabs-adapter.conf reads. /etc/wifibroadcast.cfg is not edited; select and
+restart are refused while wifibroadcast-cluster@gs is active. system_wsl_gs.md §7.10.
+Run as root (Tracker Station calls it with `wsl.exe -u root`).
+"""
+import glob
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+ENV_FILE = "/etc/pxlabs/wfb-standalone.env"
+STANDALONE = "wifibroadcast@gs"
+CLUSTER = "wifibroadcast-cluster@gs"
+KEY = "/etc/gs.key"
+WFB_DRIVERS = ("rtl88xxau_wfb", "rtl88x2eu")
+
+
+def sh(*args):
+    r = subprocess.run(args, capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def active(unit):
+    return sh("systemctl", "is-active", unit) == "active"
+
+
+def sysread(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def cards():
+    out = []
+    for p in sorted(glob.glob("/sys/class/net/*")):
+        dev = os.path.join(p, "device")
+        drv = os.path.basename(os.path.realpath(os.path.join(dev, "driver"))) if os.path.exists(dev) else None
+        if not drv or not drv.startswith(("rtl88", "mt76", "88")):
+            continue
+        name = os.path.basename(p)
+        usb = os.path.realpath(os.path.join(dev, ".."))
+        info = sh("iw", "dev", name, "info")
+        kv = {}
+        for line in info.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2:
+                kv[parts[0]] = parts[1]
+        out.append(dict(name=name, mac=sysread(os.path.join(p, "address")), driver=drv,
+                        wfb=drv in WFB_DRIVERS,
+                        usb_id=f"{sysread(os.path.join(usb, 'idVendor'))}:{sysread(os.path.join(usb, 'idProduct'))}",
+                        product=sysread(os.path.join(usb, "product")),
+                        state=sysread(os.path.join(p, "operstate")),
+                        type=kv.get("type"), channel=kv.get("channel", "").split(" ")[0] or None))
+    return out
+
+
+def selection():
+    txt = sysread(ENV_FILE)
+    if not txt:
+        return []
+    for line in txt.splitlines():
+        if line.startswith("WFB_NICS="):
+            return line.split("=", 1)[1].strip().strip('"').split()
+    return []
+
+
+def running_wlans():
+    for line in sh("pgrep", "-af", "wfb-server").splitlines():
+        if "--wlans" in line:
+            return line.split("--wlans", 1)[1].split()
+    return []
+
+
+def cfg_info():
+    try:
+        from wfb_ng.conf import settings
+    except Exception as e:                   # never let a cfg problem break status
+        return dict(error=str(e))
+    info = dict(channel=settings.common.wifi_channel)
+    try:
+        info["cluster_local_wlans"] = list(settings.cluster.nodes["127.0.0.1"]["wlans"])
+    except Exception:
+        info["cluster_local_wlans"] = []
+    return info
+
+
+def key_fp():
+    try:
+        with open(KEY, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:12]
+    except OSError:
+        return None
+
+
+def status():
+    cl = active(CLUSTER)
+    st = active(STANDALONE)
+    c = cards()
+    cfg = cfg_info()
+    names = {x["name"] for x in c}
+    warn = []
+    sel = selection()
+    missing = [w for w in sel if w not in names]
+    if missing:
+        warn.append(f"selected card not present: {' '.join(missing)}")
+    local = cfg.get("cluster_local_wlans") or []
+    if local and not all(w in names for w in local):
+        warn.append(f"cluster local node uses {' '.join(local)} which is not attached "
+                    "(cluster config is not changed by this tool)")
+    return dict(mode="cluster" if cl else "standalone" if st else "stopped",
+                standalone_active=st, cluster_active=cl, selection=sel or "auto",
+                running_wlans=running_wlans(), cards=c, key_fp=key_fp(), warnings=warn, **cfg)
+
+
+def guard_cluster():
+    if active(CLUSTER):
+        sys.exit("refused: cluster mode is running; this tool only changes standalone (wifibroadcast@gs)")
+
+
+def restart():
+    guard_cluster()
+    subprocess.run(["systemctl", "restart", STANDALONE], check=True)
+    return "standalone restarted"
+
+
+def write_env(wlans):
+    """None = auto: WFB_NICS keeps the default $(wfb-nics); settle waits for the first wfb-ng card."""
+    body = "# [PXLABS] written by pxlabs-wfb-adapter; read only by wifibroadcast@gs (standalone)\n"
+    body += f'WFB_NICS="{" ".join(wlans)}"\nPXLABS_WFB_WLAN={wlans[0]}\n' if wlans else "PXLABS_WFB_WLAN=auto\n"
+    os.makedirs(os.path.dirname(ENV_FILE), exist_ok=True)
+    tmp = ENV_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(body)
+    os.replace(tmp, ENV_FILE)
+
+
+def select(args):
+    guard_cluster()
+    if not args:
+        sys.exit("usage: select auto | <wlx...>")
+    if args == ["auto"]:
+        write_env(None)
+        msg = "selection: auto (all wfb-ng cards)"
+    else:
+        wfb = {x["name"] for x in cards() if x["wfb"]}
+        bad = [a for a in args if a not in wfb]
+        if bad:
+            sys.exit(f"refused: not a wfb-ng card in WSL: {' '.join(bad)} (have: {' '.join(sorted(wfb)) or 'none'})")
+        write_env(args)
+        msg = f"selection: {' '.join(args)}"
+    if active(STANDALONE):
+        subprocess.run(["systemctl", "restart", STANDALONE], check=True)
+        msg += "; standalone restarted"
+    else:
+        msg += "; standalone not running (used at next start)"
+    return msg
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "status":
+        print(json.dumps(status(), indent=None if "--json" in argv else 1))
+    elif cmd == "select":
+        print(select(argv[2:]))
+    elif cmd == "restart":
+        print(restart())
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

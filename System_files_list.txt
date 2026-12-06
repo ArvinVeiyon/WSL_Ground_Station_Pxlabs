@@ -25,3 +25,5 @@ usr/local/sbin/pxlabs-wfb-card-settle
 etc/systemd/system/pxlabs-wfb-watchdog.service
 etc/systemd/system/wifibroadcast@gs.service.d/05-pxlabs-settle.conf
 etc/systemd/system/wifibroadcast-cluster@gs.service.d/05-pxlabs-settle.conf
+usr/local/sbin/pxlabs-wfb-adapter
+etc/systemd/system/wifibroadcast@gs.service.d/20-pxlabs-adapter.conf

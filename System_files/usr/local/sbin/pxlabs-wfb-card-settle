@@ -3,9 +3,14 @@
 # SETTLE s (max WAIT s) so WFB does not start in the middle of a USB/IP detach/re-attach.
 # The interface's sysfs ctime is the time it appeared. system_wsl_gs.md §7.9, §8.1.
 # Never fails the unit: exits 0, the unit's own retry handles a missing card.
-WLAN="${1:-wlx00c0cab6db3b}"; SETTLE="${SETTLE:-10}"; WAIT="${WAIT:-60}"
+# [PXLABS] Card: $1, else PXLABS_WFB_WLAN (standalone only, from /etc/pxlabs/wfb-standalone.env written
+# by pxlabs-wfb-adapter, §7.10; "auto" = first wfb-ng card present), else the original card (cluster path
+# unchanged).
+WLAN="${1:-${PXLABS_WFB_WLAN:-wlx00c0cab6db3b}}"; SETTLE="${SETTLE:-10}"; WAIT="${WAIT:-60}"
+AUTO=0; [ "$WLAN" = auto ] && AUTO=1
 i=0
 while [ "$i" -lt "$WAIT" ]; do
+    [ "$AUTO" = 1 ] && WLAN="$(wfb-nics 2>/dev/null | head -n1)" && WLAN="${WLAN:-auto}"
     if [ -e "/sys/class/net/$WLAN" ]; then
         age=$(( $(date +%s) - $(stat -c %Z "/sys/class/net/$WLAN") ))
         if [ "$age" -ge "$SETTLE" ]; then

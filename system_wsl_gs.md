@@ -5,8 +5,8 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.17 |
-| Date | 2026-12-05 |
+| Revision | 1.18 |
+| Date | 2026-12-06 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). Deaf-card watchdog (§7.9) released **log-only**; recovery is manual (§11.23). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
 | Related | `Relay_Station_Pxlabs` (relay Pi 5), `PXLABS_OpenWrt_CPE610` (cluster RX node), `PXLABS_qgroundcontrol` (G-Control), `PXLABS_Antenna-Tracker` (tracker hardware, firmware, bridge code — authoritative for everything on the tracker side; `docs/WIRING_AND_BRINGUP.md` there) |
@@ -463,6 +463,38 @@ journalctl -u pxlabs-wfb-watchdog -f                 # decisions, LOG-ONLY lines
 sudo touch /run/pxlabs-wfb-watchdog.pause            # suspend (cleared at WSL start)
 ```
 
+### 7.10 WFB Tool: adapter selection, link debug and G-Control profile
+
+7.10.1 **Purpose.** Use another whitelisted USB adapter for the standalone ground station (for example, to bench-test another vehicle) without editing files, and switch G-Control between the Relay Station and this laptop's WSL ground station. All PXLABS vehicles use the same WFB-NG keypair (`gs.key` / `drone.key`, §7.2) and channel, so a vehicle change needs no key or channel change.
+
+7.10.2 **Rules.**
+
+- Only adapters on the whitelist (USB VID:PID) are attached to WSL. Default `0bda:8812` (RTL8812AU), the only wfb-ng driver built for this WSL kernel (§6.2) and the same ID the §5.2.3 auto-attach task uses. Other adapters stay on Windows. Whitelisting is by VID:PID because AWUS036ACH units report the same USB serial (`123456`).
+- Cluster mode is never changed. The selection is written to `/etc/pxlabs/wfb-standalone.env`, which only `wifibroadcast@gs` reads (drop-in `20-pxlabs-adapter.conf`). `/etc/wifibroadcast.cfg` is not edited. `select` and `restart` are refused while `wifibroadcast-cluster@gs` is active. The cluster local node keeps its configured card (`wlx00c0cab6db3b`); `status` warns when that card is not attached.
+
+| Item | Path | Function |
+|---|---|---|
+| Helper (root) | `/usr/local/sbin/pxlabs-wfb-adapter` | `status [--json]`: cards, mode, selection, running cards, channel, `gs.key` SHA-256 prefix, warnings. `select auto` or `select <wlx…>`: writes the env file, restarts standalone if it runs. `restart`. |
+| Standalone drop-in | `/etc/systemd/system/wifibroadcast@gs.service.d/20-pxlabs-adapter.conf` | `EnvironmentFile=-/etc/pxlabs/wfb-standalone.env` (read last, so its `WFB_NICS` overrides `$(wfb-nics)`) |
+| Selection (host state, not tracked) | `/etc/pxlabs/wfb-standalone.env` | `WFB_NICS="<wlx…>"` + `PXLABS_WFB_WLAN=<first card>`, or `PXLABS_WFB_WLAN=auto` only |
+| Settle | `/usr/local/sbin/pxlabs-wfb-card-settle` | Waits for `$1`, else `PXLABS_WFB_WLAN` (standalone; `auto` = first wfb-ng card), else `wlx00c0cab6db3b` (cluster path unchanged) |
+| Operator UI | **PXLABS WFB Tool** `tools/wfb_tool/wfb_tool.py` (core `wfb_core.py`, tests `test_wfb_tool.py`), launcher `Windows_files/wfb-tool.bat` (Windows Python 3.11 + PyQt5). Separate from the antenna tracker software | Tabs: **Link** (live `:8103` per-stream pkt/out/lost/dec-err/FEC/RSSI with a verdict line), **Adapters** (USB list + whitelist, Attach / Detach / Share (admin, UAC, once per adapter); standalone card + restart via `wsl.exe -d Ubuntu-24.04 -u root pxlabs-wfb-adapter`), **G-Control** (profile write), **Diagnostics** (read-only: WFB journal, `iw dev`, dmesg, unit status) |
+
+7.10.3 **G-Control profiles** (`C:\Program Files\G-Control\config\ssh_config.json`; other keys kept, previous file saved as `ssh_config.json.bak`; passwords are not written, they stay in Windows Credential Manager per user name). Restart G-Control after a write.
+
+| Profile | Companion SSH | Relay SSH | Use |
+|---|---|---|---|
+| Relay | `10.5.6.101:2222` `roz` | `10.5.6.101:22` `vind-admin` | Laptop on the Relay Station Wi-Fi (relay pass-through) |
+| Direct | `127.0.0.1:2222` `roz` | `127.0.0.1:2200` `pxlabs` | This laptop's WSL ground station (§7.3, §7.5) |
+
+```bash
+sudo pxlabs-wfb-adapter status                        # human-readable JSON
+sudo pxlabs-wfb-adapter select wlx00c0cab6db1a        # standalone on this card only
+sudo pxlabs-wfb-adapter select auto                   # back to every wfb-ng card
+```
+
+NOTE: `pxlabs-wfb-driver` (§7.9) and the log-only watchdog still name `wlx00c0cab6db3b`. With another card the watchdog reports the card absent; it acts on nothing (log-only).
+
 ---
 
 ## 8. Operation
@@ -598,6 +630,9 @@ Results recorded 2026-11-21 (UTC).
 | 30 | Tracker signal feed | `tracker signal` | `"feed": true`, node `10.5.7.102` heard | Partial 2026-11-27: bridge `v1.3.0-test8` run by hand on spare ports: `usable: true`, value 50, 20 pkt/s, loss 5 %. Installed service still on `v1.3.0-test7` until the installer is run |
 | 31 | Watchdog log-only verification | `journalctl -u pxlabs-wfb-watchdog` over normal use incl. one real deaf-card event, compared with the operator's link state | every `deaf card suspected` line matches a real outage; no line while the link is good | **Open** — watchdog disabled 2026-11-29 08:12 UTC; to be enabled log-only by the installer |
 | 32 | Deaf-card recovery | §11.23 procedure on a real deaf-card event | WFB frames at ~330 /s, all three sessions `out` > 0 after the capture ends | Partial 2026-11-29: worked 08:00 and 08:16 UTC; mechanism unproven |
+| 33 | Adapter selection, standalone | WFB Tool → Adapters: select a card, Apply; `sudo pxlabs-wfb-adapter status` | `running_wlans` = selected card; WFB sessions up (`:8103`) | **Open** |
+| 34 | Cluster untouched | With cluster active: WFB Tool Apply / Restart | Refused with "cluster mode is running"; cluster unit and `/etc/wifibroadcast.cfg` unchanged | **Open** |
+| 35 | G-Control profile | WFB Tool → G-Control: write Relay, then Direct; restart G-Control each time | `ssh_config.json` = §7.10.3 table; Connection page shows the values; companion SSH works on each path | **Open** |
 | 19 | Video | `journalctl` + `:8103` video rx; G-Control video | `New session detected [video rx]` FEC 8/12; picture in G-Control | Pass (05:40:48; approx. 190 pkt/s out, 15 lost of 217 658; picture confirmed by operator) |
 
 ---
@@ -670,6 +705,7 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.12 | 2026-11-27 | `pxlabs-cluster-eth` pins the `10.5.7.0/24` route source to `10.5.7.100` (cluster crash-loop with source `192.168.137.1`); troubleshooting 11.8a |
 | 1.13 | 2026-11-27 | Unattended start-up: Windows logon task `PXLABS Alfa auto-attach` (`Windows_files/alfa_autoattach_task.ps1`, §5.2.3; manual attach now §5.2.4); installer enables the parent `wifibroadcast.service` and `--check` reports it, the CPE610 route source, the card and the Windows task; §8.1 rewritten (boot sequence, verification). Installer pins tracker tag `v1.3.0-test8` (signal tracking) and deploys `relay_bridge/signal_track.py`; §7.8.1. Port table: `:8103` consumer tracker bridge. Checklist 22 updated, 27–30 added; troubleshooting 11.19–11.22 |
 | 1.14 | 2026-11-29 | Deaf AWUS036ACH (§7.9, §11.23): start-up settle wait `pxlabs-wfb-card-settle` (drop-ins for both mode units); `pxlabs-wfb-driver --reload` / `systemctl reload` = real driver reload; watchdog `pxlabs-wfb-watchdog` released **log-only** (`WD_ACT=0`) after the acting version took the live link down on 2026-11-29; manual recovery procedure with the start-up capture. §8.1 steps 2a and 7; checklist 31–32; installer installs and enables the watchdog (log-only) and `--check` reports it. `System_files_list.txt` 27 paths |
+| 1.18 | 2026-12-06 | §7.10: PXLABS WFB Tool (debug + configuration window, `tools/wfb_tool/`): live link statistics, standalone adapter selection (`pxlabs-wfb-adapter`, drop-in `20-pxlabs-adapter.conf`, settle follows the selected card), G-Control Relay/Direct profile, read-only WSL diagnostics. Adapter whitelist by USB VID:PID; cluster mode not changed. Checklist 33–35 |
 | 1.17 | 2026-12-05 | Installer pins the release tag `v1.3.0-rc2` (bridge files identical to test10; `--check` 2026-12-05: all bridge files = rc2, service active). `System_files` calibration updated to the operator's north learn of 06:50 UTC after the re-zero: k = 10.93 (was 72.24) |
 | 1.16 | 2026-12-05 | Installer pins tracker tag `v1.3.0-test10` (aim mode level with height-change alert, tracker `WIRING_AND_BRINGUP.md` §8.6) and deploys `relay_bridge/aim_mode.py`; the aim mode is kept in `~/.tracker_aim.json` (host state, not tracked). `System_files/home/pxlabs/.tracker_mag_cal.json` carries the learned mounting angle k = 72.24 (`b1a9e9d`) |
 | 1.15 | 2026-12-05 | Installer pins tracker tag `v1.3.0-test9` (field link). `wifi.conf` port list BLE → Wi-Fi auto-search → ESP access point (§7.8.2); DHCP reservation for the ESP32-S3 no longer required. Port table, checklist 22, 23, 26 updated. Not yet hardware-verified |
