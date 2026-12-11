@@ -5,7 +5,7 @@
 | Document type | Installation procedure (new laptop) |
 | Document ID | PXLABS-WSLGS-002 |
 | Applicability | A second or replacement Windows 11 laptop that is to run the PXLABS WFB-NG ground station in WSL2 (Ubuntu 24.04) with an ALFA AWUS036ACH adapter bridged into WSL, plus the PXLABS operator tools |
-| Revision | 1.1 |
+| Revision | 1.2 |
 | Date | 2026-12-11 |
 | Status | Released. Procedure compiled from the verified reference host `Nilan-PC` (installer `--check` 2026-12-11: all system items match the repository). Not yet executed end to end on a second laptop; record the result in §7. |
 | Parent document | [system_wsl_gs.md](system_wsl_gs.md) (PXLABS-WSLGS-001). It holds the full technical detail, the theory of operation and troubleshooting. On any conflict, PXLABS-WSLGS-001 takes precedence. |
@@ -79,6 +79,26 @@ Check each item below on the new laptop **before** running any script. The scrip
 | 3.7 | WSL memory cap | `memory=5GB`, `processors=8`, `swap=4GB` | `Windows_files/.wslconfig` | Set `memory` to about one third of the laptop's RAM and `processors` to at most the core count |
 
 NOTE: The WFB-NG keys, channel (161), and stream map are the same for every PXLABS vehicle and ground station. Do not change them on the new laptop. They are owned by [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs), `system_relay.md` §6; on any conflict for a shared link parameter that document takes precedence.
+
+---
+
+## 3A. Key Custody (where the keys are)
+
+The master copy of every WFB-NG and cluster key is the private repository [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs) (`git@github.com:ArvinVeiyon/Relay_Station_Pxlabs.git`, branch `master`). On the reference laptop it is cloned in WSL at **`/home/pxlabs/wfb/relay`** (WSL only; no copy in `PXLABS_Projects` or on Windows).
+
+| Key | Master copy in `Relay_Station_Pxlabs` | Copy in this repository | Installed on | SHA-256 prefix |
+|---|---|---|---|---|
+| WFB-NG ground-station key | `System_files/etc/gs.key` | `System_files/etc/gs.key` (byte-identical) | Ground stations: relay, WSL laptops, CPE610 | `3eed30d0a134` |
+| WFB-NG vehicle key | `System_files/etc/drone.key` | **not tracked** (a ground station does not need it) | Vehicle companions (`/etc/drone.key`) | `018075cb0dbd` |
+| Cluster SSH private key | `System_files/home/vind-admin/.ssh/wfb_cluster_ed25519` | `System_files/home/pxlabs/.ssh/wfb_cluster_ed25519` | Cluster server (relay or WSL laptop) | — |
+
+Use:
+
+1. **New laptop:** nothing to do. The installer (§4.4) installs `gs.key` and the cluster key from this repository.
+2. **New vehicle companion:** take `drone.key` from `Relay_Station_Pxlabs` (`/home/pxlabs/wfb/relay/System_files/etc/drone.key`) and install it as `/etc/drone.key`, mode 600, owner root.
+3. **Verify a key** on any host: `sudo sha256sum /etc/gs.key /etc/drone.key | cut -c1-12` and compare with the table.
+
+CAUTION: Both repositories contain secret keys and must remain **private**. Never copy a key into `PXLABS_Projects`, a public repository, a chat or a document. Changing a key means re-keying every vehicle and ground station at the same time; the procedure belongs to [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs), `system_relay.md`.
 
 ---
 
@@ -302,5 +322,6 @@ Record each result with date and time (UTC). Items 6.1–6.7 are mandatory; 6.8�
 
 | Rev | Date | Change |
 |---|---|---|
+| 1.2 | 2026-12-11 | §3A Key custody: master keys in `Relay_Station_Pxlabs` (local WSL clone `/home/pxlabs/wfb/relay`), which key is where, `drone.key` source for new vehicles, fingerprint check. |
 | 1.1 | 2026-12-11 | Reference to the Relay Station repository `https://github.com/ArvinVeiyon/Relay_Station_Pxlabs` (document control, §3 NOTE, §4.5.1). |
 | 1.0 | 2026-12-11 | Initial release: new-laptop procedure, per-laptop values, operator tools (WFB Tool, Companion Wi-Fi, Tracker Station, G-Control), acceptance checklist. Companion Wi-Fi tool added to the repository (`tools/companion_wifi/`, `Windows_files/companion-wifi.bat`). |

@@ -5,7 +5,7 @@
 | Document type | System reference, installation and operating manual |
 | Document ID | PXLABS-WSLGS-001 |
 | Applicability | WFB-NG ground station running in WSL2 (Ubuntu 24.04) on the PXLABS ground-station laptop (Windows 11, host `Nilan-PC`) |
-| Revision | 1.19 |
+| Revision | 1.20 |
 | Date | 2026-12-11 |
 | Status | Released for bench use. Standalone and 2-node cluster mode verified on RF against the drone (§10). Deaf-card watchdog (§7.9) released **log-only**; recovery is manual (§11.23). |
 | Precedence | Shared WFB-NG link parameters (channel, bandwidth, MCS, FEC, stream map, cluster node block) are owned by `Relay_Station_Pxlabs/system_relay.md` §6. This document owns everything specific to the WSL2 host. On conflict for a shared link parameter, `system_relay.md` takes precedence. |
@@ -321,7 +321,7 @@ Keys are tracked in this repository, byte-identical to `Relay_Station_Pxlabs` (v
 | `System_files/home/pxlabs/.ssh/wfb_cluster_ed25519.pub` | same path `.pub` | 644 pxlabs | derived (`ssh-keygen -y`) |
 | `System_files/root/.ssh/authorized_keys` | `/root/.ssh/authorized_keys` | 600 root | cluster public key, `from="127.0.0.1"` |
 
-`drone.key` is not required on a ground station and is not tracked.
+`drone.key` is not required on a ground station and is not tracked. Master copies of all keys, including `drone.key` for vehicles: [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs), `System_files/` (WSL clone `/home/pxlabs/wfb/relay`). Key custody table: `NEW_SYSTEM_SETUP.md` §3A.
 
 ```bash
 sudo install -m 600 $SF/etc/gs.key /etc/gs.key
@@ -705,6 +705,7 @@ The script copies the paths in `System_files_list.txt` (keys included, permissio
 | 1.12 | 2026-11-27 | `pxlabs-cluster-eth` pins the `10.5.7.0/24` route source to `10.5.7.100` (cluster crash-loop with source `192.168.137.1`); troubleshooting 11.8a |
 | 1.13 | 2026-11-27 | Unattended start-up: Windows logon task `PXLABS Alfa auto-attach` (`Windows_files/alfa_autoattach_task.ps1`, §5.2.3; manual attach now §5.2.4); installer enables the parent `wifibroadcast.service` and `--check` reports it, the CPE610 route source, the card and the Windows task; §8.1 rewritten (boot sequence, verification). Installer pins tracker tag `v1.3.0-test8` (signal tracking) and deploys `relay_bridge/signal_track.py`; §7.8.1. Port table: `:8103` consumer tracker bridge. Checklist 22 updated, 27–30 added; troubleshooting 11.19–11.22 |
 | 1.14 | 2026-11-29 | Deaf AWUS036ACH (§7.9, §11.23): start-up settle wait `pxlabs-wfb-card-settle` (drop-ins for both mode units); `pxlabs-wfb-driver --reload` / `systemctl reload` = real driver reload; watchdog `pxlabs-wfb-watchdog` released **log-only** (`WD_ACT=0`) after the acting version took the live link down on 2026-11-29; manual recovery procedure with the start-up capture. §8.1 steps 2a and 7; checklist 31–32; installer installs and enables the watchdog (log-only) and `--check` reports it. `System_files_list.txt` 27 paths |
+| 1.20 | 2026-12-11 | §7.2 points to the master key copies in `Relay_Station_Pxlabs` (WSL clone `/home/pxlabs/wfb/relay`) and `NEW_SYSTEM_SETUP.md` §3A |
 | 1.19 | 2026-12-11 | New-laptop procedure `NEW_SYSTEM_SETUP.md` (PXLABS-WSLGS-002) referenced from the fast path; Companion Wi-Fi tool (`tools/companion_wifi/`, `Windows_files/companion-wifi.bat`) added to the repository (experimental) |
 | 1.18 | 2026-12-06 | §7.10: PXLABS WFB Tool (debug + configuration window, `tools/wfb_tool/`): live link statistics, standalone adapter selection (`pxlabs-wfb-adapter`, drop-in `20-pxlabs-adapter.conf`, settle follows the selected card), G-Control Relay/Direct profile, read-only WSL diagnostics. Adapter whitelist by USB VID:PID; cluster mode not changed. Checklist 33–35 |
 | 1.17 | 2026-12-05 | Installer pins the release tag `v1.3.0-rc2` (bridge files identical to test10; `--check` 2026-12-05: all bridge files = rc2, service active). `System_files` calibration updated to the operator's north learn of 06:50 UTC after the re-zero: k = 10.93 (was 72.24) |
