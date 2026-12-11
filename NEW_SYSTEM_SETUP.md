@@ -5,7 +5,7 @@
 | Document type | Installation procedure (new laptop) |
 | Document ID | PXLABS-WSLGS-002 |
 | Applicability | A second or replacement Windows 11 laptop that is to run the PXLABS WFB-NG ground station in WSL2 (Ubuntu 24.04) with an ALFA AWUS036ACH adapter bridged into WSL, plus the PXLABS operator tools |
-| Revision | 1.2 |
+| Revision | 1.3 |
 | Date | 2026-12-11 |
 | Status | Released. Procedure compiled from the verified reference host `Nilan-PC` (installer `--check` 2026-12-11: all system items match the repository). Not yet executed end to end on a second laptop; record the result in §7. |
 | Parent document | [system_wsl_gs.md](system_wsl_gs.md) (PXLABS-WSLGS-001). It holds the full technical detail, the theory of operation and troubleshooting. On any conflict, PXLABS-WSLGS-001 takes precedence. |
@@ -84,7 +84,7 @@ NOTE: The WFB-NG keys, channel (161), and stream map are the same for every PXLA
 
 ## 3A. Key Custody (where the keys are)
 
-The master copy of every WFB-NG and cluster key is the private repository [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs) (`git@github.com:ArvinVeiyon/Relay_Station_Pxlabs.git`, branch `master`). On the reference laptop it is cloned in WSL at **`/home/pxlabs/wfb/relay`** (WSL only; no copy in `PXLABS_Projects` or on Windows).
+The master copy of every WFB-NG and cluster key is the private repository [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs) (web: <https://github.com/ArvinVeiyon/Relay_Station_Pxlabs/tree/master>; clone: `git@github.com:ArvinVeiyon/Relay_Station_Pxlabs.git`, branch `master`). On the reference laptop it is cloned in WSL at **`/home/pxlabs/wfb/relay`** (WSL only; no copy in `PXLABS_Projects` or on Windows).
 
 | Key | Master copy in `Relay_Station_Pxlabs` | Copy in this repository | Installed on | SHA-256 prefix |
 |---|---|---|---|---|
@@ -322,6 +322,7 @@ Record each result with date and time (UTC). Items 6.1–6.7 are mandatory; 6.8�
 
 | Rev | Date | Change |
 |---|---|---|
+| 1.3 | 2026-12-11 | §3A: web link to the Relay Station repository `master` branch (https://github.com/ArvinVeiyon/Relay_Station_Pxlabs/tree/master). |
 | 1.2 | 2026-12-11 | §3A Key custody: master keys in `Relay_Station_Pxlabs` (local WSL clone `/home/pxlabs/wfb/relay`), which key is where, `drone.key` source for new vehicles, fingerprint check. |
 | 1.1 | 2026-12-11 | Reference to the Relay Station repository `https://github.com/ArvinVeiyon/Relay_Station_Pxlabs` (document control, §3 NOTE, §4.5.1). |
 | 1.0 | 2026-12-11 | Initial release: new-laptop procedure, per-laptop values, operator tools (WFB Tool, Companion Wi-Fi, Tracker Station, G-Control), acceptance checklist. Companion Wi-Fi tool added to the repository (`tools/companion_wifi/`, `Windows_files/companion-wifi.bat`). |

@@ -28,5 +28,7 @@ over this file.
 
 ## Secrets
 
+Master copies of all keys (including `drone.key` for vehicles) are in the Relay Station repository <https://github.com/ArvinVeiyon/Relay_Station_Pxlabs/tree/master> (WSL clone `/home/pxlabs/wfb/relay`); see `NEW_SYSTEM_SETUP.md` §3A.
+
 This repository contains `gs.key` and the cluster SSH private key (same policy as
 `Relay_Station_Pxlabs`). **The GitHub repository must remain private.**

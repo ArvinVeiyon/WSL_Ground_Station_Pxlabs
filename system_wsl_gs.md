@@ -321,7 +321,7 @@ Keys are tracked in this repository, byte-identical to `Relay_Station_Pxlabs` (v
 | `System_files/home/pxlabs/.ssh/wfb_cluster_ed25519.pub` | same path `.pub` | 644 pxlabs | derived (`ssh-keygen -y`) |
 | `System_files/root/.ssh/authorized_keys` | `/root/.ssh/authorized_keys` | 600 root | cluster public key, `from="127.0.0.1"` |
 
-`drone.key` is not required on a ground station and is not tracked. Master copies of all keys, including `drone.key` for vehicles: [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs), `System_files/` (WSL clone `/home/pxlabs/wfb/relay`). Key custody table: `NEW_SYSTEM_SETUP.md` §3A.
+`drone.key` is not required on a ground station and is not tracked. Master copies of all keys, including `drone.key` for vehicles: [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs), `System_files/` (<https://github.com/ArvinVeiyon/Relay_Station_Pxlabs/tree/master>, WSL clone `/home/pxlabs/wfb/relay`). Key custody table: `NEW_SYSTEM_SETUP.md` §3A.
 
 ```bash
 sudo install -m 600 $SF/etc/gs.key /etc/gs.key
