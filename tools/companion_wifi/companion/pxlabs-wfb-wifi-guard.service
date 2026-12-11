@@ -1,0 +1,15 @@
+# [PXLABS] boot guard for pxlabs-wfb-wifi: rolls back a transaction interrupted by a
+# reboot; in internet mode returns the Wi-Fi adapter to WFB if WFB is unhealthy 90 s after boot.
+[Unit]
+Description=PXLABS WFB/Wi-Fi role boot guard (WFB first)
+After=wifibroadcast@drone.service
+Wants=wifibroadcast@drone.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/pxlabs-wfb-wifi guard
+TimeoutStartSec=240
+
+[Install]
+WantedBy=multi-user.target

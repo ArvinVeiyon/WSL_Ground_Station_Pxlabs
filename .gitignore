@@ -1,3 +1,4 @@
 # [PXLABS] Keys ARE tracked (System_files/etc/gs.key, System_files/home/pxlabs/.ssh/wfb_cluster_ed25519),
 # same policy as Relay_Station_Pxlabs. The GitHub repository must stay PRIVATE.
 logs/
+__pycache__/

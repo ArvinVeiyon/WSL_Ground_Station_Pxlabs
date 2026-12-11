@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""pxlabs-companion-wifi — drive the companion's WFB / Wi-Fi-uplink roles from WSL.  [PXLABS]
+
+Talks to /usr/local/sbin/pxlabs-wfb-wifi on the companion over SSH
+(default: the WFB tunnel forward 127.0.0.1:2222, user roz).
+
+  status                                   roles, Wi-Fi link, last transaction
+  mode internet --card IFACE [--dry-run]   one WFB adapter -> Wi-Fi client, 2.4 GHz or 5 GHz ch52-64 (DHCP)
+  mode full-wfb [--dry-run]                all adapters back to WFB
+  net list | net add --ssid S [--priority N] [--hidden] [--open] | net remove --ssid S
+  rollback                                 return to the last committed state
+  log [-n N]                               companion log tail
+  install                                  push + install companion side (asks sudo password)
+
+Mode changes are transactions on the companion: WFB health (30 s), Wi-Fi
+association (120 s, live scan progress shown), then this tool must CONFIRM within 60 s once it can reach
+the companion again — otherwise the companion rolls itself back. WFB first.
+"""
+import argparse
+import base64
+import getpass
+import os
+import subprocess
+import sys
+import time
+
+REMOTE = "/usr/local/sbin/pxlabs-wfb-wifi"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def ssh_base(a):
+    return ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={a.connect_timeout}",
+            "-o", "ServerAliveInterval=3", "-o", "ServerAliveCountMax=2",
+            "-p", str(a.port), f"{a.user}@{a.host}"]
+
+
+def remote(a, args, stdin=None, check=True, timeout=60):
+    cmd = ssh_base(a) + ["sudo", "-n", REMOTE] + args
+    try:
+        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if check:
+            sys.exit("ERROR: companion did not answer (timeout)")
+        return 255, "", "timeout"
+    if check and p.returncode != 0:
+        sys.exit((p.stderr or p.stdout).strip() or f"ERROR: remote exit {p.returncode}")
+    return p.returncode, p.stdout, p.stderr
+
+
+def parse_kv(text):
+    out, cards, scan = {}, [], []
+    for line in text.splitlines():
+        if line.startswith("scan="):
+            f = line[5:].split("|", 2)
+            if len(f) == 3:
+                scan.append({"freq": f[0], "signal": f[1], "ssid": f[2]})
+        elif line.startswith("card="):
+            cards.append(dict(f.split("=", 1) for f in line.split() if "=" in f))
+        elif "=" in line:
+            k, v = line.split("=", 1)
+            out[k] = v
+    out["_cards"] = cards
+    out["_scan"] = scan
+    return out
+
+
+def cmd_status(a):
+    _, out, _ = remote(a, ["status"])
+    s = parse_kv(out)
+    if getattr(a, "json", False):
+        import json
+        print(json.dumps(s))
+        return
+    print(f"mode           : {s.get('mode')}")
+    print(f"WFB unit       : {s.get('wfb_unit')}   adapters in use: {s.get('wfb_nics')}")
+    for c in s["_cards"]:
+        print(f"  {c.get('card'):18} role={c.get('role'):7} usb={c.get('usb_port')} driver={c.get('driver')}")
+    if s.get("wifi_state") is not None:
+        print(f"Wi-Fi          : {s.get('wifi_state')} ssid={s.get('wifi_ssid') or '-'} ip={s.get('wifi_ip') or '-'}"
+              f" signal={s.get('wifi_signal') or '-'} freq={s.get('wifi_freq') or '-'}")
+    print(f"default route  : {s.get('default_route') or '(none)'}")
+    print(f"saved networks : {s.get('networks')}")
+    if s["_scan"]:
+        print(f"seen by companion ({s.get('scan_time')}):")
+        for n in s["_scan"]:
+            fq = int(n["freq"]) if n["freq"].isdigit() else 0
+            ch = (fq - 2407) // 5 if 0 < fq < 3000 else (fq - 5000) // 5 if fq > 5000 else n["freq"]
+            print(f"  {n['signal']:>4} dBm  ch{ch:<3} {n['ssid']}")
+    if s.get("txn_ID"):
+        print(f"last txn       : {s.get('txn_ID')} {s.get('txn_TARGET')} {s.get('txn_CARD')} -> "
+              f"{s.get('txn_STATE')}: {s.get('txn_MSG')}")
+
+
+def cmd_mode(a):
+    args = ["begin", a.target] + ([a.card] if a.target == "internet" else [])
+    if a.target == "internet" and not a.card:
+        sys.exit("ERROR: --card is required for internet mode (see `status` for WFB adapters)")
+    _, plan, _ = remote(a, args + ["--dry-run"])
+    if a.dry_run:
+        print(plan.strip())
+        return
+    print("\n".join(l for l in plan.strip().splitlines() if not l.startswith("DRY RUN")))
+    if not a.yes and input("Proceed? WFB link will drop briefly [y/N] ").strip().lower() != "y":
+        print("aborted — nothing changed")
+        return
+    _, out, _ = remote(a, args)
+    txn = parse_kv(out).get("txn")
+    if not txn:
+        sys.exit(f"ERROR: no txn id from companion: {out}")
+    print(f"txn {txn} started — waiting for the companion (link may drop)…")
+    last, confirmed, t0 = None, False, time.time()
+    while time.time() - t0 < a.wait:
+        rc, out, _ = remote(a, ["status"], check=False, timeout=a.connect_timeout + 10)
+        if rc != 0:
+            if last != "unreachable":
+                print(f"  [{int(time.time()-t0):3d}s] companion unreachable (expected during WFB restart)")
+                last = "unreachable"
+            time.sleep(2)
+            continue
+        s = parse_kv(out)
+        if s.get("txn_ID") != txn:
+            sys.exit(f"ERROR: companion reports a different txn ({s.get('txn_ID')})")
+        st = s.get("txn_STATE")
+        if (st, s.get("txn_MSG")) != last:
+            print(f"  [{int(time.time()-t0):3d}s] {st}: {s.get('txn_MSG')}", flush=True)
+            last = (st, s.get("txn_MSG"))
+        if st == "awaiting-confirm" and not confirmed:
+            rc, out, err = remote(a, ["confirm", txn], check=False)
+            print(f"  [{int(time.time()-t0):3d}s] confirm -> {(out or err).strip()}")
+            confirmed = rc == 0
+        elif st == "committed":
+            print("OK — committed.")
+            cmd_status(a)
+            return
+        elif st in ("rolled-back", "rollback-failed", "failed"):
+            print(f"FAILED — {st}: {s.get('txn_MSG')}")
+            cmd_status(a)
+            sys.exit(1)
+        time.sleep(2)
+    sys.exit("ERROR: gave up waiting; the companion rolls back by itself if it was not confirmed. Run `status`.")
+
+
+def cmd_net(a):
+    if a.net_cmd == "list":
+        _, out, _ = remote(a, ["net", "list"])
+        print(out.strip() or "(no saved networks)")
+        return
+    b64 = base64.b64encode(a.ssid.encode()).decode()
+    if a.net_cmd == "remove":
+        _, out, _ = remote(a, ["net", "remove", b64], timeout=90)
+        print(out.strip())
+        return
+    if a.open:
+        psk = ""
+    elif a.password_stdin:
+        psk = sys.stdin.readline().rstrip("\n")
+        if not 8 <= len(psk) <= 63:
+            sys.exit("ERROR: WPA password must be 8-63 characters (use --open for an open network)")
+    else:
+        psk = getpass.getpass(f"Wi-Fi password for '{a.ssid}': ")
+        if not 8 <= len(psk) <= 63:
+            sys.exit("ERROR: WPA password must be 8-63 characters (use --open for an open network)")
+    _, out, _ = remote(a, ["net", "add", b64, str(a.priority), "1" if a.hidden else "0"],
+                       stdin=psk + "\n", timeout=90)
+    print(out.strip())
+
+
+def cmd_rollback(a):
+    _, out, _ = remote(a, ["rollback"], timeout=120)
+    print(out.strip())
+
+
+def cmd_log(a):
+    _, out, _ = remote(a, ["log", str(a.n)])
+    print(out.strip() or "(empty)")
+
+
+def cmd_install(a):
+    src = os.path.join(HERE, "companion")
+    files = ["pxlabs-wfb-wifi", "pxlabs-wfb-wifi-guard.service", "install.sh"]
+    rdir = "/tmp/pxlabs-wfb-wifi-install"
+    subprocess.run(ssh_base(a) + [f"rm -rf {rdir} && mkdir -p {rdir}"], check=True)
+    subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-P", str(a.port)] +
+                   [os.path.join(src, f) for f in files] + [f"{a.user}@{a.host}:{rdir}/"], check=True)
+    pw = getpass.getpass(f"sudo password for {a.user} on the companion: ")
+    p = subprocess.run(ssh_base(a) + [f"sudo -S -p '' bash {rdir}/install.sh; rc=$?; rm -rf {rdir}; exit $rc"],
+                       input=pw + "\n", capture_output=True, text=True)
+    print((p.stdout + p.stderr).strip())
+    sys.exit(p.returncode)
+
+
+def main():
+    sys.stdout.reconfigure(line_buffering=True)   # live progress lines in the GUI (QProcess pipe)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default=os.environ.get("PXLABS_COMPANION_HOST", "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PXLABS_COMPANION_PORT", "2222")))
+    ap.add_argument("--user", default=os.environ.get("PXLABS_COMPANION_USER", "roz"))
+    ap.add_argument("--connect-timeout", type=int, default=6)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    st = sub.add_parser("status")
+    st.add_argument("--json", action="store_true")
+    m = sub.add_parser("mode")
+    m.add_argument("target", choices=["internet", "full-wfb"])
+    m.add_argument("--card")
+    m.add_argument("--dry-run", action="store_true")
+    m.add_argument("-y", "--yes", action="store_true", help="do not ask before applying")
+    m.add_argument("--wait", type=int, default=320, help="max seconds to follow the transaction")
+    n = sub.add_parser("net")
+    nsub = n.add_subparsers(dest="net_cmd", required=True)
+    nsub.add_parser("list")
+    na = nsub.add_parser("add")
+    na.add_argument("--ssid", required=True)
+    na.add_argument("--priority", type=int, default=10)
+    na.add_argument("--hidden", action="store_true")
+    na.add_argument("--open", action="store_true", help="network has no password")
+    na.add_argument("--password-stdin", action="store_true", help="read the password from stdin (GUI)")
+    nr = nsub.add_parser("remove")
+    nr.add_argument("--ssid", required=True)
+    sub.add_parser("rollback")
+    lg = sub.add_parser("log")
+    lg.add_argument("-n", type=int, default=30)
+    sub.add_parser("install")
+    a = ap.parse_args()
+    {"status": cmd_status, "mode": cmd_mode, "net": cmd_net, "rollback": cmd_rollback,
+     "log": cmd_log, "install": cmd_install}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

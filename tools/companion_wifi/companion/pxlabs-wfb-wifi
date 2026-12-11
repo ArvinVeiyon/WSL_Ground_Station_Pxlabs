@@ -1,0 +1,471 @@
+#!/bin/bash
+# =============================================================================
+# pxlabs-wfb-wifi — companion WFB / Wi-Fi-uplink role manager  [PXLABS]
+#
+# Two modes:
+#   full-wfb  : every WFB adapter is used by wifibroadcast (default)
+#   internet  : exactly ONE selected WFB adapter becomes a Wi-Fi client on 2.4 GHz
+#               or 5 GHz ch52-64 (DHCP, saved networks by priority); the other(s) stay on WFB.
+#               5 GHz ch149-165 (5745-5825 MHz = the WFB band, ch161) is NEVER used.
+#
+# WFB HAS PRIORITY. Every mode change is a transaction:
+#   snapshot -> apply -> WFB healthy (30 s) -> [Wi-Fi associated + IPv4 (40 s)]
+#   -> await confirm from the ground station (CONFIRM_TIMEOUT, default 60 s)
+#   Any failed check or no confirm => automatic rollback to the snapshot.
+# A reboot during a transaction => rollback by the boot guard.
+# In internet mode the boot guard also returns the Wi-Fi adapter to WFB if
+# WFB is not healthy 90 s after boot.
+#
+# Only adapters listed in WFB_ALL_NICS (captured at install from
+# /etc/default/wifibroadcast) AND on driver rtl88x2eu / USB 0bda:a81a may be
+# selected. WFB is never left with zero adapters.
+#
+# Driven from the GS by tools/companion_wifi/pxlabs-companion-wifi (WSL).
+# Runs as root (sudoers NOPASSWD for this file only).
+# Log: /var/log/pxlabs-wfb-wifi.log
+# =============================================================================
+set -u
+umask 077
+
+CONF=/etc/pxlabs/wfb-wifi.conf
+NETS=/etc/pxlabs/wfb-wifi-networks          # root 600: prio \t hidden \t b64ssid \t b64psk
+STATE_DIR=/var/lib/pxlabs-wfb-wifi
+SNAP=$STATE_DIR/snap                          # last committed state
+SCANF=$STATE_DIR/scan                         # last Wi-Fi scan seen by the companion: freq \t signal \t ssid
+TXN=$STATE_DIR/txn                            # key=value, current/last transaction
+MODEF=$STATE_DIR/mode                         # committed: "full-wfb" or "internet <card>"
+RUN_DIR=/run/pxlabs-wfb-wifi
+LOCK=/run/pxlabs-wfb-wifi.lock
+LOG=/var/log/pxlabs-wfb-wifi.log
+WFB_DEFAULT=/etc/default/wifibroadcast
+NETWORKD_FILE=/etc/systemd/network/70-pxlabs-wifi-uplink.network
+WPA_DIR=/etc/wpa_supplicant
+
+WFB_UNIT=wifibroadcast@drone
+WFB_ALL_NICS=""
+CONFIRM_TIMEOUT=60
+WFB_CHECK_S=30
+WIFI_CHECK_S=120
+GUARD_WFB_WAIT_S=90
+ALLOWED_DRIVER=rtl88x2eu
+ALLOWED_USB=0bda:a81a
+# Allowed client frequencies: 2.4 GHz ch1-13 + 5 GHz ch52-64 (5260-5320, DFS; allowed by region BO,
+# ~485 MHz from WFB ch161). RF test 2026-12-10: the WFB adapters are deaf on 2.4 GHz, fine on 5 GHz.
+FREQS_ALLOWED="2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 2467 2472 5260 5280 5300 5320"
+WFB_GUARD_MHZ_MIN=5650   # anything >= this (ch130+, incl. WFB band 5745-5825) is always dropped
+# shellcheck source=/dev/null
+[ -f "$CONF" ] && . "$CONF"
+FREQS_24=""; for _f in $FREQS_ALLOWED; do [ "$_f" -lt "$WFB_GUARD_MHZ_MIN" ] && FREQS_24="$FREQS_24 $_f"; done
+FREQS_24=${FREQS_24# }
+
+log()  { echo "$(date -u '+%F %T') [$$] $*" >> "$LOG"; }
+say()  { echo "$*"; log "$*"; }
+die()  { echo "ERROR: $*" >&2; log "ERROR: $*"; exit 1; }
+need_root() { [ "$(id -u)" = 0 ] || die "run with sudo"; }
+
+txn_set() {  # txn_set KEY VALUE ...  (rewrites the txn file atomically)
+  mkdir -p "$STATE_DIR"
+  local tmp; tmp=$(mktemp "$STATE_DIR/.txn.XXXX")
+  [ -f "$TXN" ] && cp "$TXN" "$tmp"
+  while [ $# -ge 2 ]; do
+    sed -i "/^$1=/d" "$tmp"; printf '%s=%s\n' "$1" "$2" >> "$tmp"; shift 2
+  done
+  mv "$tmp" "$TXN"; chmod 644 "$TXN"
+}
+txn_get() { [ -f "$TXN" ] && sed -n "s/^$1=//p" "$TXN" | tail -1; }
+
+committed_mode() { [ -f "$MODEF" ] && cat "$MODEF" || echo "full-wfb"; }
+current_nics()   { sed -n 's/^WFB_NICS="\(.*\)"/\1/p' "$WFB_DEFAULT" | tail -1; }
+
+card_ok() {  # card_ok IFACE -> 0 if whitelisted WFB adapter and present
+  local c=$1 drv usb
+  case " $WFB_ALL_NICS " in *" $c "*) ;; *) echo "not a WFB adapter (WFB_ALL_NICS='$WFB_ALL_NICS')"; return 1;; esac
+  [ -e "/sys/class/net/$c" ] || { echo "not present"; return 1; }
+  drv=$(basename "$(readlink -f /sys/class/net/$c/device/driver)")
+  [ "$drv" = "$ALLOWED_DRIVER" ] || { echo "driver $drv != $ALLOWED_DRIVER"; return 1; }
+  usb=$(cat /sys/class/net/$c/device/../idVendor 2>/dev/null):$(cat /sys/class/net/$c/device/../idProduct 2>/dev/null)
+  [ "$usb" = "$ALLOWED_USB" ] || { echo "USB $usb != $ALLOWED_USB"; return 1; }
+  return 0
+}
+
+wfb_healthy() {  # wfb_healthy "nic1 nic2" -> unit active, every wfb_tx/wfb_rx uses EXACTLY these nics, all in monitor
+  # (this wfb-ng build passes the full adapter list to each wfb_tx/wfb_rx and picks the TX adapter itself)
+  local nics=$1 n procs bad
+  systemctl is-active --quiet "$WFB_UNIT" || return 1
+  procs=$(pgrep -a -f '^/usr/bin/wfb_(tx|rx) ') || return 1
+  pgrep -f '^/usr/bin/wfb_tx ' >/dev/null || return 1
+  bad=$(printf '%s\n' "$procs" | grep -vcE " -C [0-9]+ $nics\$| -l [0-9]+ -i [0-9]+ $nics\$")
+  [ "$bad" -eq 0 ] || return 1
+  for n in $nics; do iw dev "$n" info 2>/dev/null | grep -q "type monitor" || return 1; done
+  return 0
+}
+
+wait_wfb() {  # wait_wfb "nics" seconds
+
+  for _ in $(seq 1 "$2"); do wfb_healthy "$1" && return 0; sleep 1; done
+  return 1
+}
+
+wifi_up() {  # wifi_up CARD -> associated + IPv4
+  wpa_cli -i "$1" status 2>/dev/null | grep -q '^wpa_state=COMPLETED' || return 1
+  ip -4 -o addr show dev "$1" | grep -q ' inet ' || return 1
+}
+
+set_wfb_nics() {  # rewrite WFB_NICS line, keeping everything else
+  sed -i "s|^WFB_NICS=.*|WFB_NICS=\"$1\"|" "$WFB_DEFAULT"
+  grep -q "^WFB_NICS=\"$1\"\$" "$WFB_DEFAULT"
+}
+
+gen_wpa_conf() {  # gen_wpa_conf CARD -> writes wpa conf from saved networks
+  local card=$1 f=$WPA_DIR/wpa_supplicant-nl80211-$1.conf prio hidden s64 p64 ssid psk hex
+  {
+    echo "# generated by pxlabs-wfb-wifi — do not edit (allowed: $FREQS_24 MHz)"
+    echo "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev"
+    echo "update_config=0"
+    echo "freq_list=$FREQS_24"
+    while IFS=$'\t' read -r prio hidden s64 p64; do
+      [ -n "$s64" ] || continue
+      ssid=$(printf '%s' "$s64" | base64 -d); psk=$(printf '%s' "$p64" | base64 -d)
+      hex=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
+      echo "network={"
+      echo "  ssid=$hex"
+      echo "  priority=$prio"
+      [ "$hidden" = 1 ] && echo "  scan_ssid=1"
+      echo "  scan_freq=$FREQS_24"
+      echo "  freq_list=$FREQS_24"
+      if [ -n "$psk" ]; then
+        wpa_passphrase "$ssid" "$psk" | sed -n 's/^\s*psk=\([0-9a-f]\{64\}\)$/  psk=\1/p'
+        echo "  key_mgmt=WPA-PSK WPA-PSK-SHA256"
+      else
+        echo "  key_mgmt=NONE"
+      fi
+      echo "}"
+    done < "$NETS"
+  } > "$f"
+  chmod 600 "$f"
+}
+
+gen_networkd() {
+  cat > "$NETWORKD_FILE" <<EOF
+# generated by pxlabs-wfb-wifi — Wi-Fi uplink on a WFB adapter (internet mode)
+[Match]
+Name=$1
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+DHCP=ipv4
+IPv6AcceptRA=no
+
+[DHCPv4]
+RouteMetric=50
+UseDNS=yes
+EOF
+  chmod 644 "$NETWORKD_FILE"
+}
+
+wifi_start() {  # wifi_start CARD
+  local c=$1
+  ip link set "$c" down
+  iw dev "$c" set type managed
+  ip link set "$c" up
+  iw dev "$c" set txpower auto 2>/dev/null
+  gen_wpa_conf "$c"; gen_networkd "$c"
+  networkctl reload
+  systemctl enable "wpa_supplicant-nl80211@$c.service" >/dev/null 2>&1
+  systemctl restart "wpa_supplicant-nl80211@$c.service"
+  networkctl reconfigure "$c" 2>/dev/null
+  local _; for _ in 1 2 3 4 5; do wpa_cli -i "$c" ping >/dev/null 2>&1 && break; sleep 1; done
+  wpa_cli -i "$c" log_level DEBUG >/dev/null 2>&1   # verbose in journal during the connect window
+}
+
+saved_ssids() {  # one saved SSID per line
+  [ -f "$NETS" ] || return 0
+  cut -f3 "$NETS" | while IFS= read -r b; do [ -n "$b" ] && printf '%s\n' "$(printf '%s' "$b" | base64 -d)"; done
+}
+
+wifi_progress() {  # wifi_progress CARD ELAPSED -> scan to SCANF, one-line progress into txn MSG
+  local c=$1 el=$2 st n top hit
+  st=$(wpa_cli -i "$c" status 2>/dev/null | sed -n 's/^wpa_state=//p')
+  wpa_cli -i "$c" scan_results 2>/dev/null | tail -n +2 | awk -F'\t' '{print $2"\t"$3"\t"($5==""?"<hidden>":$5)}' \
+    | sort -t$'\t' -k2,2nr | head -15 > "$SCANF.new"; mv "$SCANF.new" "$SCANF"; chmod 644 "$SCANF"
+  n=$(grep -c . "$SCANF")
+  top=$(head -4 "$SCANF" | awk -F'\t' '{printf "%s%s(%s dBm ch%s)", (NR>1?", ":""), $3, $2, ($1<3000?($1-2407)/5:($1-5000)/5)}')
+  hit=$(saved_ssids | while IFS= read -r x; do awk -F'\t' -v s="$x" '$3==s{printf "%s %s dBm; ", s, $2; exit}' "$SCANF"; done)
+  txn_set MSG "[${el}s/${WIFI_CHECK_S}s] Wi-Fi ${st:-starting}; sees $n network(s)${top:+: $top}; saved network in range: ${hit:-NONE}"
+}
+
+wifi_diag() {  # wifi_diag CARD -> write card / supplicant / scan state to the log (before rollback)
+  local c=$1
+  log "diag: iw info: $(iw dev "$c" info 2>&1 | tr '\n\t' '  ')"
+  log "diag: wpa status: $(wpa_cli -i "$c" status 2>&1 | tr '\n' ' ')"
+  wpa_cli -i "$c" scan >/dev/null 2>&1; sleep 4
+  log "diag: scan results (bssid freq signal flags ssid):"
+  wpa_cli -i "$c" scan_results 2>&1 | tail -n +2 | head -15 | while IFS= read -r l; do log "diag:   $l"; done
+  log "diag: wpa journal: $(journalctl -q --no-pager -n 25 -u "wpa_supplicant-nl80211@$c" 2>&1 | grep -E 'SSID|assoc|auth|WRONG|reason|scan|CTRL-EVENT|fail' | tail -8 | tr '\n' '|')"
+}
+
+wifi_stop_all() {  # stop/disable every uplink unit and remove networkd file
+  local u
+  for u in $(systemctl list-units --all --plain --no-legend 'wpa_supplicant-nl80211@*' | awk '{print $1}'); do
+    systemctl disable --now "$u" >/dev/null 2>&1
+  done
+  for u in /etc/systemd/system/multi-user.target.wants/wpa_supplicant-nl80211@*; do
+    [ -e "$u" ] && systemctl disable --now "$(basename "$u")" >/dev/null 2>&1
+  done
+  rm -f "$NETWORKD_FILE"
+  networkctl reload
+}
+
+snapshot() {  # snapshot current committed state into SNAP
+  rm -rf "$SNAP.new"; mkdir -p "$SNAP.new"
+  cp -a "$WFB_DEFAULT" "$SNAP.new/wifibroadcast"
+  [ -f "$NETS" ] && cp -a "$NETS" "$SNAP.new/networks"
+  committed_mode > "$SNAP.new/mode"
+  rm -rf "$SNAP"; mv "$SNAP.new" "$SNAP"
+}
+
+restore_snapshot() {  # put the system back exactly to SNAP; returns 0 if WFB healthy after
+  local mode card nics
+  [ -d "$SNAP" ] || { log "no snapshot — restoring full-wfb defaults"; mkdir -p "$SNAP"; echo full-wfb > "$SNAP/mode"; }
+  mode=$(cat "$SNAP/mode"); card=$(echo "$mode" | awk '{print $2}')
+  wifi_stop_all
+  if [ -f "$SNAP/wifibroadcast" ]; then cp -a "$SNAP/wifibroadcast" "$WFB_DEFAULT"; else set_wfb_nics "$WFB_ALL_NICS"; fi
+  [ -f "$SNAP/networks" ] && cp -a "$SNAP/networks" "$NETS"
+  echo "$mode" > "$MODEF"
+  systemctl restart "$WFB_UNIT"
+  nics=$(current_nics)
+  if ! wait_wfb "$nics" "$WFB_CHECK_S"; then
+    log "rollback: WFB not healthy after restore — retrying restart once"
+    systemctl restart "$WFB_UNIT"; wait_wfb "$nics" "$WFB_CHECK_S" || return 1
+  fi
+  [ -n "$card" ] && wifi_start "$card"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Transaction body (runs detached under systemd-run, survives the WFB restart)
+# ---------------------------------------------------------------------------
+run_txn() {  # run_txn ID TARGET [CARD]
+  local id=$1 target=$2 card=${3:-} rest n
+  exec 9>"$LOCK"; flock -n 9 || { txn_set STATE failed MSG "another transaction holds the lock"; exit 1; }
+  log "txn $id: begin target=$target card=$card"
+  snapshot
+  txn_set STATE applying MSG "applying $target"
+
+  fail() {
+    log "txn $id: FAIL: $1 — rolling back"
+    txn_set STATE rolling-back MSG "$1"
+    if restore_snapshot; then txn_set STATE rolled-back MSG "$1 (rolled back, WFB healthy)"
+    else txn_set STATE rollback-failed MSG "$1 (ROLLBACK: WFB NOT healthy — check rover)"; fi
+    rm -f "$RUN_DIR/confirm-$id"; exit 1
+  }
+
+  if [ "$target" = internet ]; then
+    rest=""; for n in $(current_nics); do [ "$n" = "$card" ] || rest="$rest $n"; done; rest=${rest# }
+    [ -n "$rest" ] || fail "would leave WFB with zero adapters"
+    wifi_stop_all
+    set_wfb_nics "$rest" || fail "could not write WFB_NICS"
+    systemctl restart "$WFB_UNIT"
+    wait_wfb "$rest" "$WFB_CHECK_S" || fail "WFB not healthy on '$rest' within ${WFB_CHECK_S}s"
+    log "txn $id: WFB healthy on '$rest'"
+    txn_set STATE wifi-connecting MSG "WFB OK on '$rest'; connecting Wi-Fi on $card"
+    rm -f "$SCANF"
+    wifi_start "$card"
+    local t0 now last=0
+    t0=$(date +%s)
+    while ! wifi_up "$card"; do
+      now=$(date +%s)
+      [ $((now - t0)) -ge "$WIFI_CHECK_S" ] && break
+      if [ $((now - last)) -ge 5 ]; then last=$now; wifi_progress "$card" $((now - t0)); fi
+      sleep 1
+    done
+    wifi_up "$card" && wifi_progress "$card" $(( $(date +%s) - t0 ))
+    if ! wifi_up "$card"; then wifi_diag "$card"; fail "Wi-Fi on $card not associated/IPv4 within ${WIFI_CHECK_S}s (see diag lines in log)"; fi
+    wpa_cli -i "$card" log_level INFO >/dev/null 2>&1
+    echo "internet $card" > "$MODEF"
+  else
+    wifi_stop_all
+    set_wfb_nics "$WFB_ALL_NICS" || fail "could not write WFB_NICS"
+    systemctl restart "$WFB_UNIT"
+    wait_wfb "$WFB_ALL_NICS" "$WFB_CHECK_S" || fail "WFB not healthy on '$WFB_ALL_NICS' within ${WFB_CHECK_S}s"
+    echo "full-wfb" > "$MODEF"
+  fi
+  wfb_healthy "$(current_nics)" || fail "WFB lost health after Wi-Fi start"
+
+  local deadline=$(( $(date +%s) + CONFIRM_TIMEOUT ))
+  txn_set STATE awaiting-confirm DEADLINE "$deadline" MSG "checks passed; waiting ${CONFIRM_TIMEOUT}s for GS confirm"
+  log "txn $id: awaiting confirm until $deadline"
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if [ -f "$RUN_DIR/confirm-$id" ]; then
+      wfb_healthy "$(current_nics)" || fail "WFB unhealthy at confirm time"
+      snapshot   # new last-good
+      txn_set STATE committed MSG "committed: $(committed_mode)"
+      log "txn $id: COMMITTED $(committed_mode)"
+      rm -f "$RUN_DIR/confirm-$id"; exit 0
+    fi
+    sleep 1
+  done
+  fail "no confirm from GS within ${CONFIRM_TIMEOUT}s"
+}
+
+# ---------------------------------------------------------------------------
+cmd_status() {
+  local mode card n role drv usb ip ssid sig
+  mode=$(committed_mode)
+  echo "mode=$mode"
+  echo "wfb_unit=$(systemctl is-active $WFB_UNIT)"
+  echo "wfb_nics=$(current_nics)"
+  echo "wfb_all_nics=$WFB_ALL_NICS"
+  for n in $WFB_ALL_NICS; do
+    role=absent
+    if [ -e /sys/class/net/$n ]; then
+      case " $(current_nics) " in *" $n "*) role=wfb;; *) role=wifi;; esac
+      drv=$(basename "$(readlink -f /sys/class/net/$n/device/driver)")
+      usb=$(readlink -f /sys/class/net/$n/device | grep -oE '[0-9]+-[0-9.]+:' | head -1 | tr -d :)
+    fi
+    echo "card=$n role=$role usb_port=${usb:-?} driver=${drv:-?}"
+  done
+  card=$(echo "$mode" | awk '{print $2}')
+  if [ -n "$card" ]; then
+    ssid=$(wpa_cli -i "$card" status 2>/dev/null | sed -n 's/^ssid=//p')
+    ip=$(ip -4 -o addr show dev "$card" 2>/dev/null | awk '{print $4}')
+    sig=$(iw dev "$card" link 2>/dev/null | sed -n 's/.*signal: //p')
+    echo "wifi_state=$(wpa_cli -i "$card" status 2>/dev/null | sed -n 's/^wpa_state=//p')"
+    echo "wifi_ssid=$ssid"; echo "wifi_ip=$ip"; echo "wifi_signal=$sig"
+    echo "wifi_freq=$(iw dev "$card" link 2>/dev/null | sed -n 's/.*freq: //p')"
+  fi
+  echo "default_route=$(ip route show default | head -1)"
+  if [ -n "$card" ]; then   # internet mode: live scan from the Wi-Fi adapter
+    wpa_cli -i "$card" scan_results 2>/dev/null | tail -n +2 | awk -F'\t' '{print $2"\t"$3"\t"($5==""?"<hidden>":$5)}' \
+      | sort -t$'\t' -k2,2nr | head -15 > "$SCANF.new" && mv "$SCANF.new" "$SCANF"
+  fi
+  [ -f "$SCANF" ] && echo "scan_time=$(date -u -r "$SCANF" '+%F %T UTC')" && \
+    while IFS=$'\t' read -r fq sg nm; do echo "scan=$fq|$sg|$nm"; done < "$SCANF"
+  [ -f "$TXN" ] && sed 's/^/txn_/' "$TXN"
+  echo "networks=$( [ -f "$NETS" ] && grep -c . "$NETS" || echo 0)"
+}
+
+cmd_begin() {  # begin internet CARD [--dry-run] | begin full-wfb [--dry-run]
+  local target=${1:-} card="" dry=0 why rest n st
+  shift || true
+  [ "$target" = internet ] && { card=${1:-}; shift || true; }
+  [ "${1:-}" = --dry-run ] && dry=1
+  case "$target" in internet|full-wfb) ;; *) die "begin internet <card> | begin full-wfb";; esac
+  st=$(txn_get STATE)
+  case "$st" in applying|wifi-connecting|awaiting-confirm|rolling-back) die "transaction already running ($st)";; esac
+  systemctl is-active --quiet "$WFB_UNIT" || die "$WFB_UNIT not active — refusing (WFB first)"
+  if [ "$target" = internet ]; then
+    [ -n "$card" ] || die "internet mode needs a card"
+    why=$(card_ok "$card") || die "card $card refused: $why"
+    [ "$(committed_mode)" = "internet $card" ] && die "already in internet mode on $card"
+    [ "$(committed_mode)" = full-wfb ] || die "already in internet mode on another card — switch to full-wfb first"
+    rest=""; for n in $(current_nics); do [ "$n" = "$card" ] || rest="$rest $n"; done; rest=${rest# }
+    [ -n "$rest" ] || die "would leave WFB with zero adapters"
+    [ -s "$NETS" ] || die "no saved networks — add one first (net add)"
+    echo "PLAN internet: Wi-Fi on $card (2.4 GHz + 5 GHz ch52-64, never ch149-165; DHCP, $(grep -c . "$NETS") saved network(s)); WFB_NICS '$(current_nics)' -> '$rest' (all WFB TX/RX on '$rest')"
+  else
+    [ "$(committed_mode)" = full-wfb ] && [ "$(current_nics)" = "$WFB_ALL_NICS" ] && die "already in full-wfb mode"
+    echo "PLAN full-wfb: stop Wi-Fi uplink; WFB_NICS '$(current_nics)' -> '$WFB_ALL_NICS'"
+  fi
+  echo "PLAN checks: WFB ${WFB_CHECK_S}s$( [ "$target" = internet ] && echo ", Wi-Fi ${WIFI_CHECK_S}s"), then GS confirm ${CONFIRM_TIMEOUT}s — else rollback"
+  echo "NOTE: WFB restarts — link drops ~10-20 s"
+  [ $dry = 1 ] && { echo "DRY RUN — nothing changed"; exit 0; }
+  local id; id=$(date +%s)
+  mkdir -p "$RUN_DIR"; rm -f "$TXN"
+  txn_set ID "$id" TARGET "$target" CARD "$card" STATE queued MSG "queued" STARTED "$id"
+  systemd-run --quiet --collect --unit "pxlabs-wfb-wifi-txn-$id" "$(readlink -f "$0")" _run "$id" "$target" $card \
+    || die "systemd-run failed"
+  log "txn $id queued: $target $card"
+  echo "txn=$id"
+}
+
+cmd_confirm() {
+  local id=${1:?confirm <txn-id>}
+  [ "$(txn_get ID)" = "$id" ] || die "unknown txn $id (current $(txn_get ID))"
+  [ "$(txn_get STATE)" = awaiting-confirm ] || die "txn $id is '$(txn_get STATE)', not awaiting-confirm"
+  mkdir -p "$RUN_DIR"; touch "$RUN_DIR/confirm-$id"; log "txn $id: confirm received"
+  echo "confirm=sent"
+}
+
+cmd_rollback() {  # manual: return to last committed snapshot
+  exec 9>"$LOCK"; flock -w 5 9 || die "busy (transaction running) — wait or let it roll back"
+  log "manual rollback to snapshot ($(cat "$SNAP/mode" 2>/dev/null))"
+  if restore_snapshot; then say "rollback done: $(committed_mode), WFB healthy"; else die "rollback done but WFB NOT healthy"; fi
+}
+
+cmd_net() {  # net list | net add B64SSID PRIO HIDDEN (psk on stdin) | net remove B64SSID
+  local sub=${1:-list}; shift || true
+  mkdir -p "$(dirname "$NETS")"; touch "$NETS"; chmod 600 "$NETS"
+  case "$sub" in
+    list)
+      while IFS=$'\t' read -r prio hidden s64 p64; do
+        [ -n "$s64" ] && printf 'net prio=%s hidden=%s secured=%s ssid=%s\n' "$prio" "$hidden" \
+          "$([ -n "$p64" ] && echo yes || echo no)" "$(printf '%s' "$s64" | base64 -d)"
+      done < "$NETS" ;;
+    add|remove)
+      local s64=${1:?ssid-b64} prio=${2:-10} hidden=${3:-0} psk="" p64="" card
+      echo "$prio" | grep -qE '^[0-9]{1,3}$' || die "priority must be 0-999"
+      if [ "$sub" = add ]; then
+        IFS= read -r psk || true
+        [ -z "$psk" ] || { [ ${#psk} -ge 8 ] && [ ${#psk} -le 63 ]; } || die "WPA password must be 8-63 chars"
+        p64=$(printf '%s' "$psk" | base64 -w0)
+      fi
+      exec 9>"$LOCK"; flock -w 5 9 || die "busy — transaction running"
+      cp -a "$NETS" "$NETS.prev"
+      awk -F'\t' -v s="$s64" '$3!=s' "$NETS.prev" > "$NETS"
+      [ "$sub" = add ] && printf '%s\t%s\t%s\t%s\n' "$prio" "$hidden" "$s64" "$p64" >> "$NETS"
+      sort -t$'\t' -k1,1nr -o "$NETS" "$NETS"; chmod 600 "$NETS"
+      log "net $sub ssid_b64=$s64 prio=$prio hidden=$hidden"
+      card=$(committed_mode | awk '{print $2}')
+      if [ -n "$card" ]; then   # live: apply to Wi-Fi only, restore list if Wi-Fi does not come back
+        gen_wpa_conf "$card"; wpa_cli -i "$card" reconfigure >/dev/null
+        for _ in $(seq 1 "$WIFI_CHECK_S"); do wifi_up "$card" && break; sleep 1; done
+        if ! wifi_up "$card"; then
+          cp -a "$NETS.prev" "$NETS"; gen_wpa_conf "$card"; wpa_cli -i "$card" reconfigure >/dev/null
+          die "Wi-Fi did not reconnect within ${WIFI_CHECK_S}s — previous network list restored"
+        fi
+        cp -a "$NETS" "$SNAP/networks" 2>/dev/null
+      fi
+      rm -f "$NETS.prev"
+      echo "net $sub ok" ;;
+    *) die "net list|add|remove" ;;
+  esac
+}
+
+cmd_guard() {  # boot guard (pxlabs-wfb-wifi-guard.service)
+  local st card
+  st=$(txn_get STATE)
+  case "$st" in
+    queued|applying|wifi-connecting|awaiting-confirm|rolling-back)
+      log "guard: boot found unfinished txn ($st) — rolling back"
+      txn_set STATE rolling-back MSG "reboot during transaction"
+      if restore_snapshot; then txn_set STATE rolled-back MSG "reboot during transaction (rolled back at boot)"
+      else txn_set STATE rollback-failed MSG "reboot during transaction; WFB NOT healthy"; fi
+      return ;;
+  esac
+  card=$(committed_mode | awk '{print $2}')
+  [ -n "$card" ] || { log "guard: full-wfb, nothing to guard"; return; }
+  for _ in $(seq 1 "$GUARD_WFB_WAIT_S"); do wfb_healthy "$(current_nics)" && { log "guard: internet mode, WFB healthy"; return; }; sleep 1; done
+  log "guard: WFB NOT healthy ${GUARD_WFB_WAIT_S}s after boot in internet mode — returning $card to WFB (full-wfb)"
+  wifi_stop_all; set_wfb_nics "$WFB_ALL_NICS"; echo full-wfb > "$MODEF"
+  systemctl restart "$WFB_UNIT"
+  wait_wfb "$WFB_ALL_NICS" "$WFB_CHECK_S" && snapshot && log "guard: full-wfb restored, WFB healthy" \
+    || log "guard: full-wfb restored but WFB still NOT healthy"
+}
+
+need_root
+mkdir -p "$STATE_DIR" "$RUN_DIR"; touch "$LOG"; chmod 640 "$LOG"
+[ -n "$WFB_ALL_NICS" ] || die "WFB_ALL_NICS not set in $CONF (run installer)"
+case "${1:-status}" in
+  status)   cmd_status ;;
+  begin)    shift; cmd_begin "$@" ;;
+  _run)     shift; run_txn "$@" ;;
+  confirm)  shift; cmd_confirm "$@" ;;
+  rollback) cmd_rollback ;;
+  net)      shift; cmd_net "$@" ;;
+  guard)    cmd_guard ;;
+  log)      tail -n "${2:-30}" "$LOG" ;;
+  *) echo "usage: $0 status | begin internet <card> [--dry-run] | begin full-wfb [--dry-run] | confirm <txn> | rollback | net list|add|remove | log [N]"; exit 2 ;;
+esac
