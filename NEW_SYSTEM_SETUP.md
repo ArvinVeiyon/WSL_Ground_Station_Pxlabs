@@ -5,11 +5,11 @@
 | Document type | Installation procedure (new laptop) |
 | Document ID | PXLABS-WSLGS-002 |
 | Applicability | A second or replacement Windows 11 laptop that is to run the PXLABS WFB-NG ground station in WSL2 (Ubuntu 24.04) with an ALFA AWUS036ACH adapter bridged into WSL, plus the PXLABS operator tools |
-| Revision | 1.0 |
+| Revision | 1.1 |
 | Date | 2026-12-11 |
 | Status | Released. Procedure compiled from the verified reference host `Nilan-PC` (installer `--check` 2026-12-11: all system items match the repository). Not yet executed end to end on a second laptop; record the result in §7. |
 | Parent document | [system_wsl_gs.md](system_wsl_gs.md) (PXLABS-WSLGS-001). It holds the full technical detail, the theory of operation and troubleshooting. On any conflict, PXLABS-WSLGS-001 takes precedence. |
-| Related | `PXLABS_Projects` (`Software/` installers, `Tools/` runnable tool copies), `PXLABS_Antenna-Tracker` (tracker bridge code), `PXLABS_qgroundcontrol` (G-Control) |
+| Related | [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs) (Relay Station: owner of the shared WFB-NG link parameters, `system_relay.md` §6), `PXLABS_Projects` (`Software/` installers, `Tools/` runnable tool copies), `PXLABS_Antenna-Tracker` (tracker bridge code), `PXLABS_qgroundcontrol` (G-Control) |
 
 This document is the short, ordered path for setting up a **new** laptop. Perform the sections in order. Each step names the section of PXLABS-WSLGS-001 that explains it.
 
@@ -78,7 +78,7 @@ Check each item below on the new laptop **before** running any script. The scrip
 | 3.6 | Ethernet adapter alias | `Ethernet` | `setup_host.ps1` (cluster address `10.5.7.100`) | Check with `Get-NetAdapter`. Cluster mode only |
 | 3.7 | WSL memory cap | `memory=5GB`, `processors=8`, `swap=4GB` | `Windows_files/.wslconfig` | Set `memory` to about one third of the laptop's RAM and `processors` to at most the core count |
 
-NOTE: The WFB-NG keys, channel (161), and stream map are the same for every PXLABS vehicle and ground station. Do not change them on the new laptop.
+NOTE: The WFB-NG keys, channel (161), and stream map are the same for every PXLABS vehicle and ground station. Do not change them on the new laptop. They are owned by [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs), `system_relay.md` §6; on any conflict for a shared link parameter that document takes precedence.
 
 ---
 
@@ -193,7 +193,7 @@ NOTE: On a new laptop `--check` can report `DIFF content /home/pxlabs/.tracker_m
 | Companion SSH | `127.0.0.1`, port `2222`, user `roz` |
 | Relay SSH | `127.0.0.1`, port `2200`, user `pxlabs` |
 
-Or write the profile with **WFB Tool → G-Control → Direct** (§5.2) and restart G-Control. When the laptop is used through the Relay Station instead, use the Relay profile (`10.5.6.101:2222 roz` / `10.5.6.101:22 vind-admin`).
+Or write the profile with **WFB Tool → G-Control → Direct** (§5.2) and restart G-Control. When the laptop is used through the Relay Station instead, use the Relay profile (`10.5.6.101:2222 roz` / `10.5.6.101:22 vind-admin`) and join the relay Wi-Fi; relay setup and operation: [`Relay_Station_Pxlabs`](https://github.com/ArvinVeiyon/Relay_Station_Pxlabs).
 
 4.5.2 MAVLink reaches G-Control on UDP `14550` and video on UDP `5600` without further settings (mirrored networking).
 
@@ -302,4 +302,5 @@ Record each result with date and time (UTC). Items 6.1–6.7 are mandatory; 6.8�
 
 | Rev | Date | Change |
 |---|---|---|
+| 1.1 | 2026-12-11 | Reference to the Relay Station repository `https://github.com/ArvinVeiyon/Relay_Station_Pxlabs` (document control, §3 NOTE, §4.5.1). |
 | 1.0 | 2026-12-11 | Initial release: new-laptop procedure, per-laptop values, operator tools (WFB Tool, Companion Wi-Fi, Tracker Station, G-Control), acceptance checklist. Companion Wi-Fi tool added to the repository (`tools/companion_wifi/`, `Windows_files/companion-wifi.bat`). |
