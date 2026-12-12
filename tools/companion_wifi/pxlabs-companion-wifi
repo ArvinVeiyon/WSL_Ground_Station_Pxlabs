@@ -8,6 +8,10 @@ Talks to /usr/local/sbin/pxlabs-wfb-wifi on the companion over SSH
   mode internet --card IFACE [--dry-run]   one WFB adapter -> Wi-Fi client, 2.4 GHz or 5 GHz ch36-64 (DHCP)
   mode full-wfb [--dry-run]                all adapters back to WFB
   net list | net add --ssid S [--priority N] [--hidden] [--open] | net remove --ssid S
+  config [show] [--json]                   internet-mode region, allowed channels, WFB channel
+  config set region IN|US|none             region used ONLY in internet mode (none = keep WFB's BO)
+  config set ch5 "36 40 44 48 ..."         allowed 5 GHz channels (36-64, 100-128; 149-165 never)
+  config set band24 on|off                 allow 2.4 GHz (WFB adapters are 2.4-deaf on Terra)
   rollback                                 return to the last committed state
   log [-n N]                               companion log tail
   install                                  push + install companion side (asks sudo password)
@@ -165,6 +169,47 @@ def cmd_net(a):
     print(out.strip())
 
 
+CONFIG_LISTS = ("ch5", "effective_channels", "region_choices", "ch5_choices")
+
+
+def config_dict(text):
+    d = {}
+    for line in text.splitlines():
+        if "=" in line and not line.startswith("config set"):
+            k, v = line.split("=", 1)
+            d[k] = v.split() if k in CONFIG_LISTS else v
+    return d
+
+
+def cmd_config(a):
+    if a.config_cmd == "set":
+        # live in internet mode the companion waits up to 120 s for Wi-Fi to reconnect
+        rc, out, err = remote(a, ["config", "set", a.key, " ".join(a.value)], check=False, timeout=200)
+        if rc != 0:
+            msg = (err or out).strip() or f"remote exit {rc}"
+            if a.json:
+                import json
+                print(json.dumps({"ok": False, "error": msg}))
+                sys.exit(1)
+            sys.exit(msg if msg.startswith("ERROR") else "ERROR: " + msg)
+    else:
+        _, out, _ = remote(a, ["config", "show"])
+    d = config_dict(out)
+    if a.json:
+        import json
+        d["ok"] = True
+        print(json.dumps(d))
+        return
+    if a.config_cmd == "set":
+        print(f"config set ok ({a.key})")
+    print(f"region (internet mode) : {d.get('region_internet')}   now={d.get('region_now')}  WFB={d.get('region_wfb')}")
+    print(f"WFB channel            : {d.get('wfb_channel')} ({d.get('wfb_freq')} MHz), guard {d.get('guard_mhz')} MHz")
+    print(f"2.4 GHz                : {d.get('band24')}")
+    print(f"5 GHz channels         : {' '.join(d.get('ch5', [])) or '(none)'}")
+    print(f"effective channels     : {' '.join(d.get('effective_channels', []))}")
+    print(f"choices                : region {'/'.join(d.get('region_choices', []))}; ch5 {' '.join(d.get('ch5_choices', []))}")
+
+
 def cmd_rollback(a):
     _, out, _ = remote(a, ["rollback"], timeout=120)
     print(out.strip())
@@ -216,13 +261,23 @@ def main():
     na.add_argument("--password-stdin", action="store_true", help="read the password from stdin (GUI)")
     nr = nsub.add_parser("remove")
     nr.add_argument("--ssid", required=True)
+    c = sub.add_parser("config")
+    c.add_argument("--json", action="store_true", help="machine-readable (for G-Control)")
+    csub = c.add_subparsers(dest="config_cmd")
+    cs = csub.add_parser("show")
+    cs.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    cset = csub.add_parser("set")
+    cset.add_argument("key", choices=["region", "ch5", "band24"])
+    cset.add_argument("value", nargs="+")
+    cset.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     sub.add_parser("rollback")
     lg = sub.add_parser("log")
     lg.add_argument("-n", type=int, default=30)
     sub.add_parser("install")
     a = ap.parse_args()
     {"status": cmd_status, "mode": cmd_mode, "net": cmd_net, "rollback": cmd_rollback,
-     "log": cmd_log, "install": cmd_install}[a.cmd](a)
+     "log": cmd_log, "install": cmd_install,
+     "config": cmd_config}[a.cmd](a)
 
 
 if __name__ == "__main__":

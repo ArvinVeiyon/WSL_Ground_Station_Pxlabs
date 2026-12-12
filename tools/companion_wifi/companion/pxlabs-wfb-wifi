@@ -467,6 +467,92 @@ cmd_net() {  # net list | net add B64SSID PRIO HIDDEN (psk on stdin) | net remov
   esac
 }
 
+# ---- config (operator-settable; written to $CONF, which overrides the defaults above) ----------------
+REGION_CHOICES="IN US none"                       # none = keep the WFB region (BO) in internet mode
+CH5_CHOICES="36 40 44 48 52 56 60 64 100 104 108 112 116 120 124 128"   # all < 5650 MHz; 149-165 never
+CH24="1 2 3 4 5 6 7 8 9 10 11 12 13"
+
+cfg_ch5_now() {  # configured 5 GHz channel numbers
+  local f o=""; for f in $FREQS_ALLOWED; do [ "$f" -ge 5000 ] && o="$o $(( (f - 5000) / 5 ))"; done; echo "${o# }"
+}
+cfg_band24_now() { case " $FREQS_ALLOWED " in *" 2412 "*) echo on;; *) echo off;; esac; }
+
+cmd_config_show() {
+  local fl=""; for f in $FREQS_24; do fl="$fl $([ "$f" -lt 3000 ] && echo $(( (f - 2407) / 5 )) || echo $(( (f - 5000) / 5 )))"; done
+  echo "region_internet=${WIFI_REGION_INTERNET:-none}"
+  echo "region_now=$(iw reg get 2>/dev/null | sed -n 's/^country \(..\):.*/\1/p' | head -1)"
+  echo "region_wfb=$(sed -n "s/^[[:space:]]*wifi_region[[:space:]]*=[[:space:]]*['\"]\{0,1\}\([A-Z0-9]\{2\}\).*/\1/p" "$WFB_CFG" 2>/dev/null | tail -1)"
+  echo "wfb_freq=$WFB_FREQ"
+  echo "wfb_channel=$(( (WFB_FREQ - 5000) / 5 ))"
+  echo "guard_mhz=$WFB_GUARD_SPACING_MHZ"
+  echo "band24=$(cfg_band24_now)"
+  echo "ch5=$(cfg_ch5_now)"
+  echo "effective_channels=${fl# }"
+  echo "region_choices=$REGION_CHOICES"
+  echo "ch5_choices=$CH5_CHOICES"
+}
+
+cfg_write() {  # cfg_write REGION FREQS -> rewrite the two keys in $CONF
+  sed -i '/^WIFI_REGION_INTERNET=/d; /^FREQS_ALLOWED=/d' "$CONF"
+  printf 'WIFI_REGION_INTERNET="%s"\nFREQS_ALLOWED="%s"\n' "$1" "$2" >> "$CONF"
+  chmod 644 "$CONF"
+}
+
+cmd_config() {  # config show | config set region IN|US|none | config set ch5 "36 40 .." | config set band24 on|off
+  local sub=${1:-show}; shift || true
+  case "$sub" in
+    show) cmd_config_show; return ;;
+    set) ;;
+    *) die "config show | config set region|ch5|band24 VALUE" ;;
+  esac
+  local key=${1:?key} val region=$WIFI_REGION_INTERNET b24 ch5 c f freqs="" card
+  shift; val="$*"   # ch5 arrives as several words over ssh
+  b24=$(cfg_band24_now); ch5=$(cfg_ch5_now)
+  case "$key" in
+    region)
+      case " $REGION_CHOICES " in *" $val "*) ;; *) die "region must be one of: $REGION_CHOICES";; esac
+      [ "$val" = none ] && region="" || region=$val ;;
+    band24)
+      case "$val" in on|off) b24=$val ;; *) die "band24 must be on|off";; esac ;;
+    ch5)
+      ch5=""
+      for c in $val; do
+        case " $CH5_CHOICES " in *" $c "*) ;; *) die "5 GHz channel $c not allowed (choices: $CH5_CHOICES; 149-165 = WFB band, never)";; esac
+        case " $ch5 " in *" $c "*) ;; *) ch5="$ch5 $c";; esac
+      done
+      ch5=${ch5# } ;;
+    *) die "config set region|ch5|band24 VALUE" ;;
+  esac
+  [ "$b24" = on ] && for c in $CH24; do freqs="$freqs $((2407 + 5 * c))"; done
+  for c in $ch5; do f=$((5000 + 5 * c)); [ "$f" -lt 5650 ] && freqs="$freqs $f"; done
+  freqs=${freqs# }
+  [ -n "$freqs" ] || die "no channels left — enable 2.4 GHz or pick at least one 5 GHz channel"
+
+  exec 9>"$LOCK"; flock -w 5 9 || die "busy — transaction running"
+  cp -a "$CONF" "$CONF.prev"
+  cfg_write "$region" "$freqs"
+  log "config set $key=$val -> region='${region:-none}' freqs='$freqs'"
+  card=$(committed_mode | awk '{print $2}')
+  if [ -n "$card" ]; then   # live in internet mode: re-apply to Wi-Fi only; restore if it does not reconnect
+    if ! "$0" _cfg_apply "$card"; then
+      cp -a "$CONF.prev" "$CONF"; "$0" _cfg_apply "$card" >/dev/null 2>&1
+      rm -f "$CONF.prev"; die "Wi-Fi did not reconnect / WFB unhealthy with the new setting — previous config restored"
+    fi
+  fi
+  rm -f "$CONF.prev"
+  echo "config set ok ($key)"
+  "$0" config show
+}
+
+cmd_cfg_apply() {  # internal, fresh process so $CONF is re-read: region + wpa conf on CARD, wait for Wi-Fi + WFB
+  local card=$1
+  if [ -n "$WIFI_REGION_INTERNET" ]; then set_internet_region
+  else iw reg set "$(sed -n "s/^[[:space:]]*wifi_region[[:space:]]*=[[:space:]]*['\"]\{0,1\}\([A-Z0-9]\{2\}\).*/\1/p" "$WFB_CFG" | tail -1)" 2>/dev/null; fi
+  gen_wpa_conf "$card"; wpa_cli -i "$card" reconfigure >/dev/null
+  for _ in $(seq 1 "$WIFI_CHECK_S"); do wifi_up "$card" && break; sleep 1; done
+  wifi_up "$card" && wfb_healthy "$(current_nics)"
+}
+
 cmd_guard() {  # boot guard (pxlabs-wfb-wifi-guard.service)
   local st card
   st=$(txn_get STATE)
@@ -498,7 +584,9 @@ case "${1:-status}" in
   confirm)  shift; cmd_confirm "$@" ;;
   rollback) cmd_rollback ;;
   net)      shift; cmd_net "$@" ;;
+  config)   shift; cmd_config "$@" ;;
+  _cfg_apply) shift; cmd_cfg_apply "$@" ;;
   guard)    cmd_guard ;;
   log)      tail -n "${2:-30}" "$LOG" ;;
-  *) echo "usage: $0 status | begin internet <card> [--dry-run] | begin full-wfb [--dry-run] | confirm <txn> | rollback | net list|add|remove | log [N]"; exit 2 ;;
+  *) echo "usage: $0 status | begin internet <card> [--dry-run] | begin full-wfb [--dry-run] | confirm <txn> | rollback | net list|add|remove | config show|set region|ch5|band24 V | log [N]"; exit 2 ;;
 esac

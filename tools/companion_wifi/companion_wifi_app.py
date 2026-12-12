@@ -16,13 +16,14 @@ import sys
 from PyQt5.QtCore import QProcess, QSettings, QTimer, Qt
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
+    QHeaderView,
     QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 APP = "PXLABS Companion Wi-Fi"
-VERSION = "1.3"
+VERSION = "1.4"
 WSL_DISTRO = "Ubuntu-24.04"
 WSL_USER = "pxlabs"
 CLI_WSL = "/home/pxlabs/wfb/WSL_Ground_Station_Pxlabs/tools/companion_wifi/pxlabs-companion-wifi"
@@ -39,6 +40,9 @@ QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTableWidget { background:#0f141
 QHeaderView::section { background:#1d2533; color:#8b97ad; border:0; padding:4px; }
 """
 GOOD, WARN, BAD, MUTED, ACCENT = "#2ecc71", "#f5a623", "#ff4d4f", "#8b97ad", "#29b6f6"
+# fallback until the companion answers `config --json` (the companion is the authority)
+CH5_CHOICES = ["36", "40", "44", "48", "52", "56", "60", "64", "100", "104", "108", "112", "116", "120", "124", "128"]
+REGION_CHOICES = ["IN", "US", "none"]
 
 
 def hint(text):
@@ -266,6 +270,48 @@ class Main(QMainWindow):
         nb.addWidget(self.rm_btn)
         nl.addLayout(nb)
         right.addWidget(ng)
+
+        # ── uplink settings (companion /etc/pxlabs/wfb-wifi.conf via `config set`) ──
+        cg = QGroupBox("Uplink settings (on the companion)")
+        cl = QVBoxLayout(cg)
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("Region in internet mode"))
+        self.region_combo = QComboBox()
+        self.region_combo.addItems(REGION_CHOICES)
+        self.region_combo.setToolTip("IN enables 5 GHz ch36-48 (WFB's region BO disables them). Applied only in "
+                                     "internet mode, after WFB is up; full WFB / rollback restores WFB's region.\n"
+                                     "none = keep WFB's region.")
+        r1.addWidget(self.region_combo)
+        self.band24 = QCheckBox("2.4 GHz")
+        self.band24.setToolTip("WFB adapters on Terra cannot receive 2.4 GHz (hardware) — usually leave off")
+        r1.addWidget(self.band24)
+        r1.addStretch()
+        cl.addLayout(r1)
+        cl.addWidget(QLabel("5 GHz channels allowed (ch149-165 = WFB band, never):"))
+        grid = QGridLayout()
+        self.ch5_boxes = {}
+        for i, ch in enumerate(CH5_CHOICES):
+            cb = QCheckBox(ch)
+            self.ch5_boxes[ch] = cb
+            grid.addWidget(cb, i // 8, i % 8)
+        cl.addLayout(grid)
+        self.cfg_lbl = QLabel("…")
+        self.cfg_lbl.setWordWrap(True)
+        self.cfg_lbl.setStyleSheet(f"color:{MUTED}")
+        cl.addWidget(self.cfg_lbl)
+        cb2 = QHBoxLayout()
+        self.cfg_reload_btn = QPushButton("Reload")
+        self.cfg_reload_btn.clicked.connect(lambda: self.load_config(quiet=False))
+        self.cfg_apply_btn = QPushButton("Apply settings")
+        self.cfg_apply_btn.setObjectName("primary")
+        self.cfg_apply_btn.clicked.connect(self.apply_config)
+        cb2.addWidget(self.cfg_reload_btn)
+        cb2.addStretch()
+        cb2.addWidget(self.cfg_apply_btn)
+        cl.addLayout(cb2)
+        cl.addWidget(hint("In internet mode the change is applied live to the Wi-Fi adapter only (WFB keeps running); "
+                          "if Wi-Fi does not reconnect within 120 s the companion restores the previous settings."))
+        right.addWidget(cg)
         mid.addLayout(right, 4)
         lay.addLayout(mid)
 
@@ -288,10 +334,12 @@ class Main(QMainWindow):
         lay.addWidget(lg, 1)
 
         self.busy_buttons = [self.refresh_btn, self.internet_btn, self.fullwfb_btn, self.dry_btn,
-                             self.rollback_btn, self.add_btn, self.rm_btn, self.pc_btn, clog]
+                             self.rollback_btn, self.add_btn, self.rm_btn, self.pc_btn, clog,
+                             self.cfg_reload_btn, self.cfg_apply_btn]
+        self.config = {}
         self.pc = None
         self.setCentralWidget(root)
-        self.resize(1050, 820)
+        self.resize(1100, 940)
         self.timer = QTimer(self)
         self.timer.timeout.connect(lambda: self.proc is None and self.refresh(quiet=True))
         self.timer.start(15000)
@@ -385,7 +433,10 @@ class Main(QMainWindow):
             ch = int(re.sub(r"\D", "", self.pc["channel"]))
         except (ValueError, TypeError):
             return False
-        return 1 <= ch <= 13 or 52 <= ch <= 64
+        eff = self.config.get("effective_channels")
+        if eff:
+            return str(ch) in eff
+        return 1 <= ch <= 13 or 36 <= ch <= 64
 
     def use_pc_network(self):
         self.update_pc_wifi()
@@ -417,8 +468,83 @@ class Main(QMainWindow):
                 self.say(f"bad status output: {out.strip()[:200]}", BAD)
                 return
             self.show_status()
-            self.run_cli(["net", "list"], "Networks", quiet=True, capture=True, after=self.show_nets)
+            after = self.show_nets
+            if not quiet or not self.config:
+                def after(c, o):
+                    self.show_nets(c, o)
+                    self.load_config()
+            self.run_cli(["net", "list"], "Networks", quiet=True, capture=True, after=after)
         self.run_cli(["status", "--json"], "Status", quiet=quiet, capture=True, after=got)
+
+    # ── uplink settings ──
+    def load_config(self, quiet=True):
+        def got(code, out):
+            try:
+                d = json.loads(out.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                self.cfg_lbl.setText(f"could not read settings: {out.strip()[:160]}")
+                self.cfg_lbl.setStyleSheet(f"color:{BAD}")
+                return
+            if not d.get("ok"):
+                self.cfg_lbl.setText(d.get("error", "error"))
+                self.cfg_lbl.setStyleSheet(f"color:{BAD}")
+                return
+            self.show_config(d)
+        self.run_cli(["config", "--json"], "Uplink settings", quiet=quiet, capture=True, after=got)
+
+    def show_config(self, d):
+        self.config = d
+        self.region_combo.setCurrentText(d.get("region_internet", "none"))
+        self.band24.setChecked(d.get("band24") == "on")
+        allowed = set(d.get("ch5", []))
+        for ch, cb in self.ch5_boxes.items():
+            cb.setChecked(ch in allowed)
+            cb.setEnabled(ch in d.get("ch5_choices", CH5_CHOICES))
+        self.cfg_lbl.setText(f"WFB ch{d.get('wfb_channel')} ({d.get('wfb_freq')} MHz, region {d.get('region_wfb')}) · "
+                             f"region now {d.get('region_now')} · guard {d.get('guard_mhz')} MHz · "
+                             f"Wi-Fi may use: {' '.join(d.get('effective_channels', [])) or '(none)'}")
+        self.cfg_lbl.setStyleSheet(f"color:{MUTED}")
+        self.update_pc_wifi()
+
+    def apply_config(self):
+        if not self.config:
+            self.load_config(quiet=False)
+            return
+        want = {
+            "region": self.region_combo.currentText(),
+            "band24": "on" if self.band24.isChecked() else "off",
+            "ch5": [ch for ch, cb in self.ch5_boxes.items() if cb.isChecked()],
+        }
+        have = {"region": self.config.get("region_internet"), "band24": self.config.get("band24"),
+                "ch5": self.config.get("ch5", [])}
+        steps = [k for k in ("region", "band24", "ch5") if want[k] != have[k]]
+        if not steps:
+            self.say("Uplink settings: nothing changed", MUTED)
+            return
+        if not want["ch5"] and want["band24"] == "off":
+            QMessageBox.warning(self, APP, "Select at least one 5 GHz channel or enable 2.4 GHz.")
+            return
+        live = self.status.get("mode", "").startswith("internet")
+        if live and QMessageBox.question(
+                self, APP, "The companion is in INTERNET mode. The Wi-Fi adapter will reconnect with the new "
+                "settings (WFB is not restarted). If Wi-Fi does not come back within 120 s the previous settings "
+                "are restored.\n\nApply now?") != QMessageBox.Yes:
+            return
+
+        def run(i):
+            if i >= len(steps):
+                self.load_config(quiet=True)
+                return
+            k = steps[i]
+            val = want[k] if isinstance(want[k], list) else [want[k]]
+
+            def done(code, out):
+                if code != 0:
+                    self.load_config(quiet=True)
+                    return
+                run(i + 1)
+            self.run_cli(["config", "set", k] + val, f"Set {k} = {' '.join(val)}", after=done)
+        run(0)
 
     def show_status(self):
         s = self.status
