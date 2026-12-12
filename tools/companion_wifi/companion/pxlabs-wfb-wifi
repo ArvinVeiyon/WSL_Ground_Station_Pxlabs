@@ -6,7 +6,7 @@
 #   full-wfb  : every WFB adapter is used by wifibroadcast (default)
 #   internet  : exactly ONE selected WFB adapter becomes a Wi-Fi client on 2.4 GHz
 #               or 5 GHz ch52-64 (DHCP, saved networks by priority); the other(s) stay on WFB.
-#               5 GHz ch149-165 (5745-5825 MHz = the WFB band, ch161) is NEVER used.
+#               5 GHz ch36-64 (ch36-48 via region IN in internet mode only); ch149-165 never (WFB band).
 #
 # WFB HAS PRIORITY. Every mode change is a transaction:
 #   snapshot -> apply -> WFB healthy (30 s) -> [Wi-Fi associated + IPv4 (40 s)]
@@ -49,13 +49,35 @@ WIFI_CHECK_S=120
 GUARD_WFB_WAIT_S=90
 ALLOWED_DRIVER=rtl88x2eu
 ALLOWED_USB=0bda:a81a
-# Allowed client frequencies: 2.4 GHz ch1-13 + 5 GHz ch52-64 (5260-5320, DFS; allowed by region BO,
-# ~485 MHz from WFB ch161). RF test 2026-12-10: the WFB adapters are deaf on 2.4 GHz, fine on 5 GHz.
-FREQS_ALLOWED="2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 2467 2472 5260 5280 5300 5320"
-WFB_GUARD_MHZ_MIN=5650   # anything >= this (ch130+, incl. WFB band 5745-5825) is always dropped
+# Allowed client frequencies: 2.4 GHz ch1-13 + 5 GHz ch52-64 (DFS) + ch149 (5745, router Nilan_5GHz).
+# RF test 2026-12-10: the WFB adapters are deaf on 2.4 GHz, fine on 5 GHz. Region BO (set by WFB)
+# disables ch36-48. Ch149 added 2026-12-12 (Vinoth OK): it lies in the WFB band, so it is only allowed
+# when it is >= WFB_GUARD_SPACING_MHZ from the live WFB channel, and the client is forced to 20 MHz.
+# REMOVED again 2026-12-12: the rtl88x2eu driver IGNORES disable_ht40/disable_vht (link came up VHT 80 MHz),
+# so a ch149 client would sit on top of WFB ch161. The distance guard below stays as a second line of defence.
+FREQS_ALLOWED="2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 2467 2472 5180 5200 5220 5240 5260 5280 5300 5320"
+# Region used ONLY while in internet mode (2026-12-12): WFB sets wifi_region BO at every start, which
+# disables ch36-48; the router Nilan_5GHz (channel Automatic) moved to ch36. IN keeps 5725-5875 at 30 dBm
+# (same as BO) and enables ch36-48. Applied after WFB is healthy; rollback / full-wfb restarts WFB,
+# which sets BO again. Empty = never change the region.
+WIFI_REGION_INTERNET=IN
+WFB_CFG=/etc/wifibroadcast.cfg
+WFB_GUARD_SPACING_MHZ=60   # client centre must be >= this from the WFB centre (20 MHz + 40 MHz gap)
+WFB_FREQ_FALLBACK=5805     # ch161, used if the WFB channel cannot be read
 # shellcheck source=/dev/null
 [ -f "$CONF" ] && . "$CONF"
-FREQS_24=""; for _f in $FREQS_ALLOWED; do [ "$_f" -lt "$WFB_GUARD_MHZ_MIN" ] && FREQS_24="$FREQS_24 $_f"; done
+wfb_freq() {  # centre MHz of the WFB channel from wifibroadcast.cfg (5 GHz channel numbers)
+  local ch
+  ch=$(sed -n 's/^[[:space:]]*wifi_channel[[:space:]]*=[[:space:]]*\([0-9]\{1,3\}\).*/\1/p' "$WFB_CFG" 2>/dev/null | tail -1)
+  if [ -n "$ch" ] && [ "$ch" -ge 32 ]; then echo $((5000 + 5 * ch))
+  elif [ -n "$ch" ] && [ "$ch" -ge 1 ] && [ "$ch" -le 13 ]; then echo $((2407 + 5 * ch))
+  else echo "$WFB_FREQ_FALLBACK"; fi
+}
+WFB_FREQ=$(wfb_freq)
+FREQS_24=""; for _f in $FREQS_ALLOWED; do
+  _d=$((_f - WFB_FREQ)); [ "$_d" -lt 0 ] && _d=$((-_d))
+  [ "$_d" -ge "$WFB_GUARD_SPACING_MHZ" ] && FREQS_24="$FREQS_24 $_f"
+done
 FREQS_24=${FREQS_24# }
 
 log()  { echo "$(date -u '+%F %T') [$$] $*" >> "$LOG"; }
@@ -133,6 +155,8 @@ gen_wpa_conf() {  # gen_wpa_conf CARD -> writes wpa conf from saved networks
       [ "$hidden" = 1 ] && echo "  scan_ssid=1"
       echo "  scan_freq=$FREQS_24"
       echo "  freq_list=$FREQS_24"
+      echo "  disable_ht40=1"
+      echo "  disable_vht=1"
       if [ -n "$psk" ]; then
         wpa_passphrase "$ssid" "$psk" | sed -n 's/^\s*psk=\([0-9a-f]\{64\}\)$/  psk=\1/p'
         echo "  key_mgmt=WPA-PSK WPA-PSK-SHA256"
@@ -163,6 +187,13 @@ RouteMetric=50
 UseDNS=yes
 EOF
   chmod 644 "$NETWORKD_FILE"
+}
+
+set_internet_region() {  # switch regdomain for the Wi-Fi client (global; WFB restart restores BO)
+  [ -n "$WIFI_REGION_INTERNET" ] || return 0
+  iw reg set "$WIFI_REGION_INTERNET" 2>/dev/null || { log "region: iw reg set $WIFI_REGION_INTERNET failed"; return 1; }
+  local _; for _ in 1 2 3 4 5; do iw reg get | grep -q "country $WIFI_REGION_INTERNET:" && break; sleep 1; done
+  log "region: $(iw reg get | sed -n 's/^country \(..\):.*/\1/p' | head -1) (wanted $WIFI_REGION_INTERNET)"
 }
 
 wifi_start() {  # wifi_start CARD
@@ -272,6 +303,8 @@ run_txn() {  # run_txn ID TARGET [CARD]
     log "txn $id: WFB healthy on '$rest'"
     txn_set STATE wifi-connecting MSG "WFB OK on '$rest'; connecting Wi-Fi on $card"
     rm -f "$SCANF"
+    set_internet_region
+    wfb_healthy "$rest" || fail "WFB unhealthy after region change"
     wifi_start "$card"
     local t0 now last=0
     t0=$(date +%s)
@@ -364,7 +397,7 @@ cmd_begin() {  # begin internet CARD [--dry-run] | begin full-wfb [--dry-run]
     rest=""; for n in $(current_nics); do [ "$n" = "$card" ] || rest="$rest $n"; done; rest=${rest# }
     [ -n "$rest" ] || die "would leave WFB with zero adapters"
     [ -s "$NETS" ] || die "no saved networks — add one first (net add)"
-    echo "PLAN internet: Wi-Fi on $card (2.4 GHz + 5 GHz ch52-64, never ch149-165; DHCP, $(grep -c . "$NETS") saved network(s)); WFB_NICS '$(current_nics)' -> '$rest' (all WFB TX/RX on '$rest')"
+    echo "PLAN internet: Wi-Fi on $card (allowed $FREQS_24 MHz @20 MHz, WFB $WFB_FREQ MHz; DHCP, $(grep -c . "$NETS") saved network(s)); WFB_NICS '$(current_nics)' -> '$rest' (all WFB TX/RX on '$rest')"
   else
     [ "$(committed_mode)" = full-wfb ] && [ "$(current_nics)" = "$WFB_ALL_NICS" ] && die "already in full-wfb mode"
     echo "PLAN full-wfb: stop Wi-Fi uplink; WFB_NICS '$(current_nics)' -> '$WFB_ALL_NICS'"
@@ -447,7 +480,7 @@ cmd_guard() {  # boot guard (pxlabs-wfb-wifi-guard.service)
   esac
   card=$(committed_mode | awk '{print $2}')
   [ -n "$card" ] || { log "guard: full-wfb, nothing to guard"; return; }
-  for _ in $(seq 1 "$GUARD_WFB_WAIT_S"); do wfb_healthy "$(current_nics)" && { log "guard: internet mode, WFB healthy"; return; }; sleep 1; done
+  for _ in $(seq 1 "$GUARD_WFB_WAIT_S"); do wfb_healthy "$(current_nics)" && { log "guard: internet mode, WFB healthy"; set_internet_region; wpa_cli -i "$card" reconfigure >/dev/null 2>&1; return; }; sleep 1; done
   log "guard: WFB NOT healthy ${GUARD_WFB_WAIT_S}s after boot in internet mode — returning $card to WFB (full-wfb)"
   wifi_stop_all; set_wfb_nics "$WFB_ALL_NICS"; echo full-wfb > "$MODEF"
   systemctl restart "$WFB_UNIT"

@@ -247,7 +247,7 @@ CAUTION: The WFB Tool never changes cluster mode. Adapter selection applies to s
 
 ### 5.3 PXLABS Companion Wi-Fi
 
-5.3.1 Status: **experimental**. On the current rover the companion's two 8812EU WFB cards do not receive 2.4 GHz (hardware), and the Wi-Fi region `BO` allows only 5 GHz channels 52–64 outside the WFB band. The tool refuses any frequency at or above 5650 MHz so the uplink can never land on the WFB band.
+5.3.1 Status: **working on Terra (2026-12-12)**. The companion's two 8812EU WFB cards do not receive 2.4 GHz (hardware). WFB sets Wi-Fi region `BO`, which disables 5 GHz ch36–48; in internet mode only, after WFB is healthy, the tool switches the region to `IN` (ch36–48 enabled, 5725–5875 MHz still 30 dBm), and rollback / `full-wfb` restarts WFB, which sets `BO` again. Allowed client channels: 2.4 GHz ch1–13 and 5 GHz ch36–64. Ch149–165 (the WFB band) are always refused, also by a ≥60 MHz distance check against the live WFB channel. NOTE: the rtl88x2eu driver ignores `disable_ht40`/`disable_vht` and connects at VHT 80 MHz; this is why ch149 is not allowed. First success: Nilan_5GHz ch36, 192.168.1.151, ~3.3 MB/s download, WFB video lost 0.
 
 5.3.2 Laptop side: start `PXLABS_Projects\Tools\PXLABS_Companion_WiFi\Companion_WiFi.bat`. The window drives the CLI `tools/companion_wifi/pxlabs-companion-wifi` inside WSL at the fixed path `/home/pxlabs/wfb/WSL_Ground_Station_Pxlabs/` (user `pxlabs`, §3.1), so the clone of §4.4.1 must exist. The same CLI can be used directly in WSL:
 

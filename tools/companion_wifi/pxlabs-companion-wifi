@@ -5,7 +5,7 @@ Talks to /usr/local/sbin/pxlabs-wfb-wifi on the companion over SSH
 (default: the WFB tunnel forward 127.0.0.1:2222, user roz).
 
   status                                   roles, Wi-Fi link, last transaction
-  mode internet --card IFACE [--dry-run]   one WFB adapter -> Wi-Fi client, 2.4 GHz or 5 GHz ch52-64 (DHCP)
+  mode internet --card IFACE [--dry-run]   one WFB adapter -> Wi-Fi client, 2.4 GHz or 5 GHz ch36-64 (DHCP)
   mode full-wfb [--dry-run]                all adapters back to WFB
   net list | net add --ssid S [--priority N] [--hidden] [--open] | net remove --ssid S
   rollback                                 return to the last committed state

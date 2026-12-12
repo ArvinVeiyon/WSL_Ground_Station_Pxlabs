@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """[PXLABS] Companion Wi-Fi — switch a companion WFB adapter between WFB and a Wi-Fi uplink
-(2.4 GHz or 5 GHz ch52-64; never the WFB band ch149-165).
+(2.4 GHz or 5 GHz ch36-64 [ch36-48 via region IN in internet mode]; never ch149-165 = WFB band).
 
 Front end for tools/companion_wifi/pxlabs-companion-wifi (runs in WSL, talks to the companion's
 /usr/local/sbin/pxlabs-wfb-wifi over SSH). Every mode change is a companion-side transaction:
@@ -185,7 +185,7 @@ class Main(QMainWindow):
         self.txn_lbl.setWordWrap(True)
         wl.addRow("Last change", self.txn_lbl)
         left.addWidget(wf)
-        sg = QGroupBox("Networks seen by companion (scan: 2.4 GHz + 5 GHz ch52-64)")
+        sg = QGroupBox("Networks seen by companion (scan: 2.4 GHz + 5 GHz ch36-64)")
         sl = QVBoxLayout(sg)
         self.scan_lbl = hint("no scan yet — shown live while connecting and in internet mode")
         sl.addWidget(self.scan_lbl)
@@ -223,13 +223,13 @@ class Main(QMainWindow):
         b2.addWidget(self.dry_btn)
         b2.addWidget(self.rollback_btn)
         ml.addLayout(b2)
-        ml.addWidget(hint("Internet mode: the selected adapter becomes a Wi-Fi client on 2.4 GHz or 5 GHz ch52-64 "
-                          "(DHCP; never ch149-165 = WFB band); the other "
+        ml.addWidget(hint("Internet mode: the selected adapter becomes a Wi-Fi client on 2.4 GHz, 5 GHz ch36-64 "
+                          "(DHCP; ch149-165 never - WFB band); the other "
                           "keeps all of WFB. WFB restarts (link drops ~10–20 s). WFB healthy 30 s → Wi-Fi 120 s (live scan in Output) → "
                           "this PC confirms within 60 s, otherwise the companion rolls back by itself."))
         right.addWidget(mg)
 
-        ng = QGroupBox("Saved Wi-Fi networks (2.4 GHz or 5 GHz ch52-64, highest priority first)")
+        ng = QGroupBox("Saved Wi-Fi networks (2.4 GHz, 5 GHz ch36-64, highest priority first)")
         nl = QVBoxLayout(ng)
         pcr = QHBoxLayout()
         self.pc_lbl = QLabel("This PC: …")
@@ -375,7 +375,7 @@ class Main(QMainWindow):
         ok = self.pc_channel_ok()
         self.pc_lbl.setText(f"This PC: {self.pc['ssid']} · {self.pc['band']} ch{self.pc['channel']} · "
                             f"{self.pc['signal']}" + ("" if ok else "  (channel not usable by companion: "
-                                                      "needs 2.4 GHz or 5 GHz ch52-64)"))
+                                                      "needs 2.4 GHz, 5 GHz ch36-64)"))
         self.pc_lbl.setStyleSheet(f"color:{GOOD if ok else WARN}")
         if not self.ssid.text():
             self.ssid.setPlaceholderText(f"SSID (recommended: {self.pc['ssid']})")
@@ -394,7 +394,7 @@ class Main(QMainWindow):
             return
         if not self.pc_channel_ok() and QMessageBox.question(
                 self, APP, f"This PC is on '{self.pc['ssid']}' ({self.pc['band']} ch{self.pc['channel']}). The "
-                "companion only joins 2.4 GHz or 5 GHz channels 52-64 (never 149-165, the WFB band).\n\n"
+                "companion only joins 2.4 GHz or 5 GHz channels 36-64 (never 149-165, the WFB band).\n\n"
                 "Add it anyway (it connects only if the router uses an allowed channel)?") != QMessageBox.Yes:
             return
         self.ssid.setText(self.pc["ssid"])
